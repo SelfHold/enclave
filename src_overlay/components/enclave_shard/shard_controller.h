@@ -66,7 +66,6 @@ class ShardController : public ConnectorClient::WatchObserver,
     std::string profile_name;  // This profile's local name.
     std::string slot_id;       // "" until known.
     std::string slot_name;
-    bool primary_slot = false;
     // Every profile slot of the vault, by name, for the page.
     std::vector<std::string> slot_names;
     Replicator::Stats replication;
@@ -117,10 +116,8 @@ class ShardController : public ConnectorClient::WatchObserver,
   ConnectorClient* client() { return client_.get(); }
   // Sync is on, paired, and the "passwords" scope was granted.
   bool CanUsePasswords() const;
-  // This profile's slot ("" until known) and whether it owns logins that
-  // carry no profile tag.
+  // This profile's slot ("" until known).
   const std::string& profile_slot() const { return state_.slot_id; }
-  bool is_primary_slot() const { return state_.primary_slot; }
 
   void AddObserver(Observer* observer);
   void RemoveObserver(Observer* observer);
@@ -169,6 +166,17 @@ class ShardController : public ConnectorClient::WatchObserver,
   void OnSlotsRead(Status status, pb::Item item);
   void OnSlotsWritten(std::string slot_id, Status status, pb::Item item);
   void UseSlot(const std::string& slot_id, const records::ProfileSlots& slots);
+  // The "shard.labels" record naming every slot, for Shard's password list.
+  static base::DictValue LabelsFor(const records::ProfileSlots& slots);
+  void PublishLabels(base::DictValue wanted, bool retry);
+  void OnLabelsRead(base::DictValue wanted,
+                    bool retry,
+                    Status status,
+                    pb::Item item);
+  void OnLabelsWritten(base::DictValue wanted,
+                       bool retry,
+                       Status status,
+                       pb::Item item);
   void OnAppKey(Status status, pb::AppKeyReply reply);
   void RequestPairing();
   void OnPairingTicket(Status status, pb::PairingTicket ticket);
@@ -203,6 +211,7 @@ class ShardController : public ConnectorClient::WatchObserver,
   bool applied_paired_ = false;
   bool slot_in_flight_ = false;
   bool app_key_in_flight_ = false;
+  bool labels_in_flight_ = false;
   std::string slots_revision_;
   base::TimeDelta backoff_;
   base::OneShotTimer retry_timer_;

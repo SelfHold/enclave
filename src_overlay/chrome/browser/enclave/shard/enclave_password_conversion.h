@@ -21,9 +21,11 @@ using CloudLogin = ::selfhold::shard::connector::v1::Login;
 
 // Prefix of the Chromium-only fields kept in Login.extra.
 inline constexpr char kExtraPrefix[] = "enclave.";
-// Login.extra key naming the profile slot a login belongs to. Logins
-// without it (made in Shard's UI or by other apps) belong to the primary
-// profile.
+// Login.labels key naming the profile slot a login belongs to (CONNECTOR.md
+// § 12.5); Shard shows it and the user can change it there. The same key in
+// Login.extra is the fallback for a Shard without labels. Logins without it
+// (made in Shard's UI or by other apps) belong to no profile and are never
+// shown in the browser.
 inline constexpr char kProfileExtraKey[] = "enclave.profile";
 // Shard's limit on Login.extra, keys + values.
 inline constexpr size_t kMaxExtraBytes = 16 * 1024;
@@ -46,17 +48,20 @@ base::Time FromMs(int64_t ms);
 // Shard keeps and device_name are left empty; created_ms is set (it is
 // taken from the app for a new login). Chromium-only fields go into extra
 // under "enclave.*", within kMaxExtraBytes. A non-empty `profile_tag` is
-// written as extra[kProfileExtraKey] and is never trimmed away.
+// written as labels[kProfileExtraKey] and, for a Shard without labels, as
+// extra[kProfileExtraKey], which is never trimmed away.
 CloudLogin LoginFromCredential(const password_manager::StoredCredential& cred,
                                std::string_view profile_tag = {});
 
-// extra[kProfileExtraKey], "" when untagged. Only known with data (GetLogins).
+// labels[kProfileExtraKey], else extra[kProfileExtraKey] (a Shard without
+// labels, or a login written before them); "" when untagged.
 std::string ProfileTagOf(const CloudLogin& login);
 
-// Whether the profile with slot `slot` mirrors a login tagged `tag`: its own
-// tag, or no tag when it is the primary profile. Never with an empty slot.
-bool OwnsLogin(std::string_view tag, std::string_view slot, bool primary);
-bool OwnsLogin(const CloudLogin& login, std::string_view slot, bool primary);
+// Whether the profile with slot `slot` mirrors a login tagged `tag`: only its
+// own tag. Untagged logins (made in Shard, other apps) belong to no profile.
+// Never with an empty slot.
+bool OwnsLogin(std::string_view tag, std::string_view slot);
+bool OwnsLogin(const CloudLogin& login, std::string_view slot);
 
 // A credential for the login DB from a Shard login. Fields Shard does
 // not carry keep their defaults; see KeepLocalOnlyFields.
@@ -69,9 +74,9 @@ password_manager::StoredCredential CredentialFromLogin(const CloudLogin& login);
 void KeepLocalOnlyFields(const password_manager::StoredCredential& local,
                          password_manager::StoredCredential& out);
 
-// Keeps the extra keys of other apps (not "enclave.*") from `remote` in `out`,
-// as long as the total stays within kMaxExtraBytes. Never removes the
-// profile tag of `out`.
+// Keeps the extra keys and labels of other apps (not "enclave.*") from
+// `remote` in `out`, extra as long as the total stays within kMaxExtraBytes.
+// Never removes the profile tag of `out`.
 void KeepForeignExtra(const CloudLogin& remote, CloudLogin& out);
 
 // Hex SHA-256 of the synced, non-secret content of `cred`: everything

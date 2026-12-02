@@ -175,7 +175,8 @@ class EnclavePasswordMirror::Impl
     // copy "<id>~<op id>" of the same account): this one is not stored
     // locally; it is looked at again when its key becomes free.
     bool shadow = false;
-    // Shard holds it without a profile tag (primary profile only).
+    // Mapped by an older build that gave untagged logins to the primary
+    // profile: looked at again and dropped (untagged logins are no one's).
     bool untagged = false;
   };
 
@@ -188,9 +189,6 @@ class EnclavePasswordMirror::Impl
     std::optional<pb::Login> remote;  // For other apps' extra keys.
     int64_t used_ms = 0;
     int attempts = 0;
-    // Write it back without a profile tag: an untagged login the user did
-    // not change here (first merge).
-    bool keep_untagged = false;
   };
 
   // One pass: local snapshot + remote delta (or full list) -> writes.
@@ -248,8 +246,7 @@ class EnclavePasswordMirror::Impl
                    const StoredCredential* local);
   void SetEntry(const std::string& id,
                 const std::string& revision,
-                const StoredCredential& cred,
-                bool untagged);
+                const StoredCredential& cred);
   void SetShadow(const std::string& id,
                  const std::string& revision,
                  const ps::LoginKey& key);
@@ -257,8 +254,7 @@ class EnclavePasswordMirror::Impl
   void QueuePut(const std::string& id,
                 const std::string& base,
                 const StoredCredential& cred,
-                const pb::Login* remote,
-                bool keep_untagged = false);
+                const pb::Login* remote);
   bool Owns(const pb::Login& login) const;
   void QueueDelete(const std::string& id, const std::string& base);
   void QueueTouch(const std::string& id, const StoredCredential& cred);
@@ -299,11 +295,9 @@ class EnclavePasswordMirror::Impl
   shard::ShardController::Phase last_phase_ =
       shard::ShardController::Phase::kStarting;
 
-  // Mapping, saved in `file_`. Its identity is (vault, profile slot); the
-  // primary flag decides who owns untagged logins.
+  // Mapping, saved in `file_`. Its identity is (vault, profile slot).
   std::string vault_id_;
   std::string slot_;
-  bool primary_ = false;
   std::string cursor_;
   // Logins of other profiles, id -> revision: unchanged ones are not
   // fetched again to learn their owner.
@@ -399,7 +393,6 @@ void EnclavePasswordMirror::Impl::Begin() {
   }
   const std::string& vault = controller_->state().vault_id;
   const std::string& slot = controller_->profile_slot();
-  const bool primary = controller_->is_primary_slot();
   if (vault != vault_id_ || slot != slot_) {
     // Another vault or another slot: what this device knew is worthless.
     entries_.clear();
@@ -408,13 +401,6 @@ void EnclavePasswordMirror::Impl::Begin() {
     cursor_.clear();
     vault_id_ = vault;
     slot_ = slot;
-    primary_ = primary;
-    SaveNow();
-  } else if (primary != primary_) {
-    // Untagged logins changed hands: learn every owner again.
-    primary_ = primary;
-    foreign_.clear();
-    full_wanted_ = true;
     SaveNow();
   }
   if (!observing_store_) {
@@ -467,9 +453,8 @@ void EnclavePasswordMirror::Impl::OnShardStateChanged() {
 
   if (running_ && loaded_ &&
       (controller_->state().vault_id != vault_id_ ||
-       controller_->profile_slot() != slot_ ||
-       controller_->is_primary_slot() != primary_)) {
-    Stop();  // Begin() drops the mapping, or relearns the owners.
+       controller_->profile_slot() != slot_)) {
+    Stop();  // Begin() drops the mapping.
   }
   const bool was_running = running_;
   UpdateRunning();
@@ -519,7 +504,6 @@ void EnclavePasswordMirror::Impl::OnLoaded(std::optional<std::string> text) {
     if (const std::string* slot = dict->FindString("slot")) {
       slot_ = *slot;
     }
-    primary_ = dict->FindBool("primary").value_or(false);
     if (const std::string* cursor = dict->FindString("cursor")) {
       cursor_ = *cursor;
     }
@@ -629,7 +613,6 @@ void EnclavePasswordMirror::Impl::SaveNow() {
   dict.Set("version", kFileVersion);
   dict.Set("vault_id", vault_id_);
   dict.Set("slot", slot_);
-  dict.Set("primary", primary_);
   dict.Set("cursor", cursor_);
   dict.Set("logins", std::move(logins));
   dict.Set("foreign", std::move(foreign));
@@ -927,9 +910,9 @@ void EnclavePasswordMirror::Impl::PlanFetch() {
     }
     size_t index = 0;
     const bool has_local = LocalFor(id, entry, &index) != nullptr;
-    // Untagged ones of a profile that is no longer primary: check the owner.
+    // Untagged ones mapped by an older build: check the owner (none).
     if ((has_local ? LocalChanged(entry, index) : !entry.pending) ||
-        (entry.untagged && !primary_)) {
+        entry.untagged) {
       ids.insert(id);
     }
   }
@@ -1090,7 +1073,7 @@ void EnclavePasswordMirror::Impl::Reconcile() {
       if (entry_it == entries_.end()) {
         continue;  // Another profile's: never added, never deleted.
       }
-      // Ours until now (retagged, or untagged and no longer primary): gone
+      // Ours until now (retagged, or untagged from an older build): gone
       // for this profile, as if deleted, but nothing is written to Shard.
       remote_deleted = true;
       remote_changed = false;
@@ -1144,8 +1127,7 @@ void EnclavePasswordMirror::Impl::Reconcile() {
         StoredCredential candidate = ps::CredentialFromLogin(*remote);
         ps::KeepLocalOnlyFields(*local, candidate);
         if (ps::SameContent(*local, candidate)) {
-          SetEntry(id, remote->revision(), *local,
-                   ps::ProfileTagOf(*remote).empty());
+          SetEntry(id, remote->revision(), *local);
         } else if (ps::LocalWins(*local, entry.change_ms, *remote)) {
           QueuePut(id, remote->revision(), *local, remote);
         } else {
@@ -1197,7 +1179,6 @@ void EnclavePasswordMirror::Impl::HandleNewRemote(const pb::Login& remote) {
   Cycle& cycle = *cycle_;
   StoredCredential cred = ps::CredentialFromLogin(remote);
   const ps::LoginKey key = ps::KeyOf(cred);
-  const bool untagged = ps::ProfileTagOf(remote).empty();
 
   auto owner = by_key_.find(key);
   if (!ps::StorableKey(key) ||
@@ -1208,7 +1189,7 @@ void EnclavePasswordMirror::Impl::HandleNewRemote(const pb::Login& remote) {
   auto local_it = cycle.local_index.find(key);
   if (local_it == cycle.local_index.end()) {
     AddLocal(cred);
-    SetEntry(remote.id(), remote.revision(), cred, untagged);
+    SetEntry(remote.id(), remote.revision(), cred);
     return;
   }
   const size_t index = local_it->second;
@@ -1220,23 +1201,21 @@ void EnclavePasswordMirror::Impl::HandleNewRemote(const pb::Login& remote) {
   const StoredCredential& local = cycle.locals[index];
   ps::KeepLocalOnlyFields(local, cred);
   if (ps::SameContent(local, cred)) {
-    SetEntry(remote.id(), remote.revision(), local, untagged);
+    SetEntry(remote.id(), remote.revision(), local);
     return;
   }
   if (ps::LocalWins(local, /*local_change_ms=*/0, remote) &&
       !rejected_.contains(key)) {
     // Known from now on; the entry stays pending until the write lands.
-    SetEntry(remote.id(), remote.revision(), local, untagged);
+    SetEntry(remote.id(), remote.revision(), local);
     Entry& entry = entries_[remote.id()];
     entry.pending = true;
     entry.hash.clear();
-    // Not a change made here: an untagged login stays untagged.
-    QueuePut(remote.id(), remote.revision(), local, &remote,
-             /*keep_untagged=*/untagged);
+    QueuePut(remote.id(), remote.revision(), local, &remote);
     return;
   }
   UpdateLocal(cred);
-  SetEntry(remote.id(), remote.revision(), cred, untagged);
+  SetEntry(remote.id(), remote.revision(), cred);
 }
 
 void EnclavePasswordMirror::Impl::ApplyRemote(const std::string& id,
@@ -1276,13 +1255,12 @@ void EnclavePasswordMirror::Impl::ApplyRemote(const std::string& id,
       AddLocal(cred);
     }
   }
-  SetEntry(id, remote.revision(), cred, ps::ProfileTagOf(remote).empty());
+  SetEntry(id, remote.revision(), cred);
 }
 
 void EnclavePasswordMirror::Impl::SetEntry(const std::string& id,
                                          const std::string& revision,
-                                         const StoredCredential& cred,
-                                         bool untagged) {
+                                         const StoredCredential& cred) {
   foreign_.erase(id);
   Entry& entry = entries_[id];
   auto old = by_key_.find(entry.key);
@@ -1296,7 +1274,6 @@ void EnclavePasswordMirror::Impl::SetEntry(const std::string& id,
   entry.password_ms = ps::ToMs(cred.date_password_modified);
   entry.used_ms = ps::ToMs(cred.date_last_used);
   entry.times_used = cred.times_used_in_html_form;
-  entry.untagged = untagged;
   by_key_[entry.key] = id;
 }
 
@@ -1330,13 +1307,11 @@ void EnclavePasswordMirror::Impl::DropEntry(const std::string& id) {
 void EnclavePasswordMirror::Impl::QueuePut(const std::string& id,
                                          const std::string& base,
                                          const StoredCredential& cred,
-                                         const pb::Login* remote,
-                                         bool keep_untagged) {
+                                         const pb::Login* remote) {
   Op op;
   op.kind = Op::Kind::kPut;
   op.id = id;
   op.base = base;
-  op.keep_untagged = keep_untagged && primary_;
   op.cred = CloneStoredCredential(cred);
   if (remote) {
     op.remote = *remote;
@@ -1345,7 +1320,7 @@ void EnclavePasswordMirror::Impl::QueuePut(const std::string& id,
 }
 
 bool EnclavePasswordMirror::Impl::Owns(const pb::Login& login) const {
-  return ps::OwnsLogin(login, slot_, primary_);
+  return ps::OwnsLogin(login, slot_);
 }
 
 void EnclavePasswordMirror::Impl::QueueDelete(const std::string& id,
@@ -1403,10 +1378,8 @@ void EnclavePasswordMirror::Impl::ProcessNextOp() {
     case Op::Kind::kPut: {
       pb::PutLoginRequest request;
       pb::Login* login = request.mutable_login();
-      // Every login this profile writes carries its slot, except an
-      // untagged one written back unchanged by the primary profile.
-      *login = ps::LoginFromCredential(
-          op.cred, op.keep_untagged ? std::string_view() : slot_);
+      // Every login this profile writes carries its slot.
+      *login = ps::LoginFromCredential(op.cred, slot_);
       if (op.remote) {
         ps::KeepForeignExtra(*op.remote, *login);
       }
@@ -1442,7 +1415,7 @@ void EnclavePasswordMirror::Impl::OnPut(Status status, pb::Login login) {
     if (!op.id.empty() && op.id != login.id()) {
       DropEntry(op.id);
     }
-    SetEntry(login.id(), login.revision(), op.cred, op.keep_untagged);
+    SetEntry(login.id(), login.revision(), op.cred);
     cycle_->ops.pop_front();
     SaveSoon();
     ProcessNextOp();

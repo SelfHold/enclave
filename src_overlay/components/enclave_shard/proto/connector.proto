@@ -286,6 +286,11 @@ message Login {
   // in all (keys + values). Empty without data.
   map<string, bytes> extra = 19;
   string device_name = 20; // device of the last change
+  // Labels of apps on the login: key "<app id>.<name>", value an id the
+  // app names in its record "shard.labels". Shard lists them (also
+  // without data), shows them with those names and lets the user change
+  // them. PutLogin replaces the whole map: keep other apps' keys.
+  map<string, string> labels = 21;
 }
 
 message ListLoginsRequest {
@@ -378,8 +383,9 @@ message ListSshKeysReply {
 
 // --- servers (scope "servers") -------------------------------------------
 
-// A server: a machine the user reaches over SSH. One list for every app
-// with the scope; an app keeps its own data about a server (databases,
+// A server: a machine the user reaches over SSH or RDP. One list for every
+// app with the scope; an app that speaks only SSH skips the other
+// protocols (and keeps them as they are). An app keeps its own data about a server (databases,
 // folders, ...) in its own records, keyed by the server id, or in extra.
 message Server {
   string id = 1;       // chosen by Shard; "" in PutServer = a new one
@@ -387,8 +393,8 @@ message Server {
   string name = 3;
   string group = 4;    // folder in the server tree, "" = none; "a/b" nests
   string host = 5;     // DNS name or IP
-  uint32 port = 6;     // 0 = 22
-  string user = 7;
+  uint32 port = 6;     // 0 = the protocol's default (SSH 22, RDP 3389)
+  string user = 7;     // RDP: "user", "DOMAIN\user" or "user@domain"
   enum Auth {
     AUTH_UNSPECIFIED = 0;
     PASSWORD = 1; // password below
@@ -399,7 +405,9 @@ message Server {
   string password = 9;    // PASSWORD; empty in ListServers without data
   string ssh_key_id = 10; // SSH_KEY: SshKey.id
   // Trusted host keys, authorized_keys format ("ssh-ed25519 AAAA..."). An
-  // app that trusts a new key on first connect writes it here.
+  // app that trusts a new key on first connect writes it here. RDP: the
+  // server's TLS certificates instead, "x509 SHA256:<base64 of the SHA-256
+  // of the DER certificate, no padding>".
   repeated string host_keys = 11;
   string jump_server_id = 12; // connect through this server ("" = direct)
   string notes = 13;
@@ -411,6 +419,11 @@ message Server {
   // "<app id>.<name>"; an app changes only its own keys and keeps the
   // others as they are. At most 16 KiB in all. Empty without data.
   map<string, bytes> extra = 18;
+  enum Protocol {
+    SSH = 0; // also every server written before the field existed
+    RDP = 1; // auth is PASSWORD (or unspecified: ask); no ssh_key_id
+  }
+  Protocol protocol = 19;
 }
 
 message ListServersRequest {

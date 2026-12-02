@@ -687,9 +687,7 @@ const char kEnclaveShardJs[] = R"BZL('use strict';
     // The limit is shared by every profile of the vault.
     $('stat-records').textContent = (state.profileRecords || 0) +
         ' of ' + (state.records || 0) + (limit ? ' / ' + limit : '');
-    $('stat-profile').textContent = state.slotName ?
-        state.slotName + (state.primarySlot ? ' (primary)' : '') :
-        'Not chosen yet';
+    $('stat-profile').textContent = state.slotName || 'Not chosen yet';
     $('stat-bytes').textContent = formatBytes(state.bytes || 0);
     $('stat-last-write').textContent = formatTime(state.lastWrite || 0);
     $('stat-passwords').textContent =

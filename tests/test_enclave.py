@@ -132,6 +132,18 @@ class BrandingTest(unittest.TestCase):
         for before, after in cases.items():
             self.assertEqual(enclave.rename_product(before), after)
 
+    def test_user_data_dir_is_enclave(self):
+        upstream = (
+            '#else\n  std::string data_dir_basename = "chromium";\n#endif\n'
+            '  std::string data_dir_basename = "google-chrome";\n'
+        )
+        renamed = enclave.rename_user_data_dir(upstream)
+        self.assertIn('std::string data_dir_basename = "enclave";', renamed)
+        self.assertIn('"google-chrome";', renamed)
+        self.assertEqual(enclave.rename_user_data_dir(renamed), renamed)
+        with self.assertRaises(SystemExit):
+            enclave.rename_user_data_dir("nothing to rename")
+
     def test_xtb_moves_only_renamed_messages(self):
         xtb = '<translation id="1">О Chromium</translation>\n<translation id="2">Chromium</translation>'
         self.assertEqual(

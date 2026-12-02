@@ -57,11 +57,10 @@ class Link : public shard::ShardController::Observer {
       return;
     }
     if (!controller_ || !controller_->CanUsePasswords()) {
-      backend_->SetConnection(nullptr, std::string(), false);
+      backend_->SetConnection(nullptr, std::string());
       return;
     }
-    backend_->SetConnection(controller_->client(), controller_->profile_slot(),
-                            controller_->is_primary_slot());
+    backend_->SetConnection(controller_->client(), controller_->profile_slot());
   }
 
   raw_ptr<shard::ShardController> controller_ = nullptr;

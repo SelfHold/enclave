@@ -96,23 +96,20 @@ ShardPasswordBackend::~ShardPasswordBackend() {
 // --- Connection ------------------------------------------------------------
 
 void ShardPasswordBackend::SetConnection(shard::ConnectorClient* client,
-                                             std::string slot,
-                                             bool primary) {
+                                             std::string slot) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (shut_down_) {
     return;
   }
   if (!client) {
     slot.clear();
-    primary = false;
   }
-  if (client == client_ && slot == slot_ && primary == primary_) {
+  if (client == client_ && slot == slot_) {
     return;
   }
   ++generation_;
   client_ = client;
   slot_ = std::move(slot);
-  primary_ = primary;
   loaded_ = false;
   loading_ = false;
   refreshing_ = false;
@@ -522,7 +519,7 @@ void ShardPasswordBackend::EndRefresh() {
 // --- State -------------------------------------------------------------------
 
 bool ShardPasswordBackend::Owns(const pb::Login& login) const {
-  return ps::OwnsLogin(login, slot_, primary_);
+  return ps::OwnsLogin(login, slot_);
 }
 
 StoredCredential ShardPasswordBackend::CredentialFor(

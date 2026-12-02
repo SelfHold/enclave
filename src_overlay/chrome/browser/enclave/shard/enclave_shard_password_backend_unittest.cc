@@ -250,7 +250,7 @@ class ShardPasswordBackendTest : public testing::Test {
   }
 
   // Starts the backend for `slot` and waits for the first load.
-  void Start(const std::string& slot, bool primary) {
+  void Start(const std::string& slot) {
     backend_ = std::make_unique<ShardPasswordBackend>(base::FilePath());
     base::test::TestFuture<bool> init;
     backend_->InitBackend(
@@ -258,7 +258,7 @@ class ShardPasswordBackendTest : public testing::Test {
                             base::Unretained(this)),
         base::DoNothing(), init.GetCallback());
     ASSERT_TRUE(init.Get());
-    backend_->SetConnection(client_.get(), slot, primary);
+    backend_->SetConnection(client_.get(), slot);
     task_environment_.RunUntilIdle();
     ASSERT_TRUE(backend_->loaded_for_testing());
   }
@@ -302,14 +302,13 @@ class ShardPasswordBackendTest : public testing::Test {
   std::vector<ChangesOrError> remote_;
 };
 
-TEST_F(ShardPasswordBackendTest, PrimaryProfileSeesItsOwnAndUntagged) {
+TEST_F(ShardPasswordBackendTest, ProfileSeesOnlyItsOwnNotUntagged) {
   store_.Add(Login("a.example", "mine", "1", "slotA"));
   store_.Add(Login("b.example", "untagged", "2", ""));
   store_.Add(Login("c.example", "other", "3", "slotB"));
   store_.Add(Login("d.example", "mine2", "4", "slotA"));
-  Start("slotA", /*primary=*/true);
-  EXPECT_EQ(Users(All()),
-            (std::vector<std::string>{"mine", "mine2", "untagged"}));
+  Start("slotA");
+  EXPECT_EQ(Users(All()), (std::vector<std::string>{"mine", "mine2"}));
   EXPECT_EQ(store_.calls["ListLogins"], 2);  // Two pages.
 }
 
@@ -317,12 +316,12 @@ TEST_F(ShardPasswordBackendTest, OtherProfileSeesOnlyItsOwn) {
   store_.Add(Login("a.example", "mine", "1", "slotA"));
   store_.Add(Login("b.example", "untagged", "2", ""));
   store_.Add(Login("c.example", "other", "3", "slotB"));
-  Start("slotB", /*primary=*/false);
+  Start("slotB");
   EXPECT_EQ(Users(All()), (std::vector<std::string>{"other"}));
 }
 
 TEST_F(ShardPasswordBackendTest, AddWritesTaggedLogin) {
-  Start("slotA", true);
+  Start("slotA");
   ChangesOrError result = Add(Cred("new.example", "u", "secret"));
   ASSERT_TRUE(result.has_value());
   ASSERT_TRUE(result->has_value());
@@ -338,7 +337,7 @@ TEST_F(ShardPasswordBackendTest, AddWritesTaggedLogin) {
 
 TEST_F(ShardPasswordBackendTest, AddOverSameKeyReplaces) {
   store_.Add(Login("a.example", "u", "old", "slotA"));
-  Start("slotA", true);
+  Start("slotA");
   ChangesOrError result = Add(Cred("a.example", "u", "new"));
   ASSERT_TRUE(result.has_value() && result->has_value());
   ASSERT_EQ((*result)->size(), 2u);
@@ -350,7 +349,7 @@ TEST_F(ShardPasswordBackendTest, AddOverSameKeyReplaces) {
 
 TEST_F(ShardPasswordBackendTest, UpdateRetriesAfterConflict) {
   store_.Add(Login("a.example", "u", "old", "slotA"));
-  Start("slotA", true);
+  Start("slotA");
   store_.conflict_next_put = true;
   ChangesOrError result = Update(Cred("a.example", "u", "new"));
   ASSERT_TRUE(result.has_value() && result->has_value());
@@ -361,7 +360,7 @@ TEST_F(ShardPasswordBackendTest, UpdateRetriesAfterConflict) {
 }
 
 TEST_F(ShardPasswordBackendTest, UpdateOfUnknownLoginChangesNothing) {
-  Start("slotA", true);
+  Start("slotA");
   ChangesOrError result = Update(Cred("a.example", "u", "new"));
   ASSERT_TRUE(result.has_value() && result->has_value());
   EXPECT_TRUE((*result)->empty());
@@ -370,7 +369,7 @@ TEST_F(ShardPasswordBackendTest, UpdateOfUnknownLoginChangesNothing) {
 
 TEST_F(ShardPasswordBackendTest, FillOnlyTouches) {
   store_.Add(Login("a.example", "u", "pw", "slotA"));
-  Start("slotA", true);
+  Start("slotA");
   std::vector<StoredCredential> all = All();
   ASSERT_EQ(all.size(), 1u);
   StoredCredential used = std::move(all[0]);
@@ -384,7 +383,7 @@ TEST_F(ShardPasswordBackendTest, FillOnlyTouches) {
 
 TEST_F(ShardPasswordBackendTest, RemoveDeletesInShard) {
   store_.Add(Login("a.example", "u", "pw", "slotA"));
-  Start("slotA", true);
+  Start("slotA");
   ChangesOrError result = Remove(Cred("a.example", "u", "pw"));
   ASSERT_TRUE(result.has_value() && result->has_value());
   ASSERT_EQ((*result)->size(), 1u);
@@ -395,7 +394,7 @@ TEST_F(ShardPasswordBackendTest, RemoveDeletesInShard) {
 
 TEST_F(ShardPasswordBackendTest, RemoteChangesReachThePasswordManager) {
   std::string kept = store_.Add(Login("a.example", "u", "pw", "slotA"));
-  Start("slotA", true);
+  Start("slotA");
   remote_.clear();
 
   store_.Add(Login("b.example", "new", "x", "slotA"));
@@ -427,7 +426,7 @@ TEST_F(ShardPasswordBackendTest, RemoteChangesReachThePasswordManager) {
 }
 
 TEST_F(ShardPasswordBackendTest, OwnWritesAreNotReportedTwice) {
-  Start("slotA", true);
+  Start("slotA");
   ASSERT_TRUE(Add(Cred("a.example", "u", "pw")).has_value());
   remote_.clear();
   backend_->OnRemoteLoginsChanged();  // Watch echoes our own PutLogin.
@@ -438,11 +437,11 @@ TEST_F(ShardPasswordBackendTest, OwnWritesAreNotReportedTwice) {
 
 TEST_F(ShardPasswordBackendTest, WithoutConnectionEmptyAndReadOnly) {
   store_.Add(Login("a.example", "u", "pw", "slotA"));
-  Start("slotA", true);
+  Start("slotA");
   ASSERT_EQ(All().size(), 1u);
   remote_.clear();
 
-  backend_->SetConnection(nullptr, "", false);  // Shard locked.
+  backend_->SetConnection(nullptr, "");  // Shard locked.
   EXPECT_TRUE(All().empty());
   ASSERT_EQ(remote_.size(), 1u);  // The store reloads: everything is gone.
   ASSERT_TRUE(remote_[0].has_value());
@@ -459,7 +458,7 @@ TEST_F(ShardPasswordBackendTest, ReadsWaitForTheFirstLoad) {
                         init.GetCallback());
   ASSERT_TRUE(init.Get());
   base::test::TestFuture<LoginsOrError> early;
-  backend_->SetConnection(client_.get(), "slotA", true);
+  backend_->SetConnection(client_.get(), "slotA");
   backend_->GetAllLoginsAsync(early.GetCallback());  // Before the reply.
   LoginsOrError result = early.Take();
   ASSERT_TRUE(result.has_value());
@@ -470,7 +469,7 @@ TEST_F(ShardPasswordBackendTest, FillMatchingFindsExactAndPsl) {
   store_.Add(Login("example.com", "exact", "1", "slotA"));
   store_.Add(Login("m.example.com", "psl", "2", "slotA"));
   store_.Add(Login("other.org", "none", "3", "slotA"));
-  Start("slotA", true);
+  Start("slotA");
   password_manager::PasswordFormDigest digest(
       password_manager::PasswordForm::Scheme::kHtml, "https://example.com/",
       GURL("https://example.com/login"));

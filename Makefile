@@ -17,22 +17,27 @@ WINDOWS_FILES := $(DESKTOP_FILES) \
 	libEGL.dll libGLESv2.dll vk_swiftshader.dll vulkan-1.dll vk_swiftshader_icd.json \
 	d3dcompiler_47.dll
 
-.PHONY: help apply stage-linux build-linux package-linux build-windows build-apk test clean-builds
+.PHONY: help fetch apply stage-linux build-linux package-linux check-nfpm build-windows build-apk test clean-builds
 
 help:
 	@echo "make build-linux    apply + build -> $(BIN)/linux/, install launcher + icons"
 	@echo "make package-linux  apply + build -> $(BIN)/packages/ (PKG=deb rpm archlinux)"
 	@echo "make build-windows  apply + build -> $(BIN)/windows/ (not maintained)"
 	@echo "make build-apk      apply + build -> $(BIN)/android/"
+	@echo "make fetch          download Chromium (50 GB free needed; rerun to resume)"
 	@echo "make apply          overlay + uBlock + patches (idempotent)"
 	@echo "make test           unit tests (1 GB memory cap)"
 	@echo "make clean-builds   remove $(BIN)/"
 
+fetch:
+	$(ENCLAVE) fetch
+
 apply:
 	$(ENCLAVE) apply
 
-# $(1): platform, $(2): file list. Replaces $(BIN)/$(1) so no stale files are left behind.
+# $(1): platform, $(2): file list, $(3): the main binary. Replaces $(BIN)/$(1) so no stale files are left behind.
 define stage
+	@test -e $(OUT)/Enclave-$(1)/$(3) || { echo "$(OUT)/Enclave-$(1)/$(3) is missing: the build did not finish"; exit 1; }
 	rm -rf $(BIN)/$(1)
 	mkdir -p $(BIN)/$(1)
 	cd $(OUT)/Enclave-$(1) && cp -a $$(ls -d $(2) 2>/dev/null) $(CURDIR)/$(BIN)/$(1)/
@@ -41,7 +46,7 @@ endef
 
 stage-linux: apply
 	$(ENCLAVE) build linux
-	$(call stage,linux,$(LINUX_FILES))
+	$(call stage,linux,$(LINUX_FILES),chrome)
 
 # Installs the launcher and icons for this build into ~/.local/share. Remove them
 # (applications/enclave.desktop, icons/hicolor/*/apps/enclave.*) after switching to the
@@ -54,9 +59,13 @@ build-linux: stage-linux
 #   make package-linux PKG=archlinux
 # The version is the Chromium base version. nfpm runs through `go run` unless installed.
 PKG ?= deb rpm archlinux
-NFPM ?= $(or $(shell command -v nfpm 2>/dev/null),go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0)
+NFPM ?= $(or $(shell command -v nfpm 2>/dev/null),$(if $(shell command -v go 2>/dev/null),go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.0))
 
-package-linux: stage-linux
+# Checked before the build starts, so a missing packager does not surface hours later.
+check-nfpm:
+	@test -n "$(NFPM)" || { echo "package-linux needs nfpm or Go: install nfpm, or Go (Arch/Manjaro: sudo pacman -S go)"; exit 1; }
+
+package-linux: check-nfpm stage-linux
 	$(ENCLAVE) desktop-entry --binary /opt/selfhold/enclave/chrome > $(BIN)/enclave.desktop
 	mkdir -p $(BIN)/packages
 	@for p in $(PKG); do \
@@ -65,7 +74,7 @@ package-linux: stage-linux
 
 build-windows: apply
 	$(ENCLAVE) build windows
-	$(call stage,windows,$(WINDOWS_FILES))
+	$(call stage,windows,$(WINDOWS_FILES),chrome.exe)
 
 build-apk: apply
 	$(ENCLAVE) build android

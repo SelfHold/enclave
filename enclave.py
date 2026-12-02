@@ -32,6 +32,10 @@ ANDROID_DENSITIES = {"mdpi": 1, "hdpi": 1.5, "xhdpi": 2, "xxhdpi": 3, "xxxhdpi":
 PRODUCT = "Enclave"
 # Linux .desktop id, Wayland app_id, WM_CLASS and icon name (patch 0016).
 DESKTOP_ID = "enclave"
+# Linux user data directory: ~/.config/enclave (cache: ~/.cache/enclave) instead of chromium.
+USER_DATA_DIR = "enclave"
+CHROME_PATHS_LINUX = "chrome/common/chrome_paths_linux.cc"
+USER_DATA_DIR_RE = re.compile(r'(std::string data_dir_basename = )"chromium";')
 # "Chromium" as the product name. Kept: "The Chromium Authors", the link to the Chromium
 # project on the About page, ChromiumOS, and ids such as org.chromium.Chromium.
 PRODUCT_NAME_RE = re.compile(
@@ -252,7 +256,21 @@ def rebrand_grd(src, grd):
         file.write_text(new[file], encoding="utf-8")
 
 
+def rename_user_data_dir(text):
+    """Points the unbranded Linux profile at ~/.config/enclave. Exits if upstream changed
+    the line, so a build never quietly falls back to ~/.config/chromium."""
+    new_line = f'std::string data_dir_basename = "{USER_DATA_DIR}";'
+    if new_line in text:
+        return text
+    text, count = USER_DATA_DIR_RE.subn(rf'\g<1>"{USER_DATA_DIR}";', text)
+    if count != 1:
+        sys.exit(f"{CHROME_PATHS_LINUX}: the \"chromium\" data dir line was not found; update USER_DATA_DIR_RE")
+    return text
+
+
 def rebrand(src):
+    paths = Path(src) / CHROME_PATHS_LINUX
+    paths.write_text(rename_user_data_dir(paths.read_text(encoding="utf-8")), encoding="utf-8")
     for name in BRANDED_FILES:
         path = Path(src) / name
         path.write_text(rename_product(path.read_text(encoding="utf-8")), encoding="utf-8")

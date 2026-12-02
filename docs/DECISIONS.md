@@ -84,8 +84,11 @@
   and moves every translation to its new id. The share of untranslated strings stays as upstream.
 - Kept as "Chromium": "The Chromium Authors" (copyright), the link to the Chromium project on the
   About page, ChromiumOS strings, `org.chromium.*` ids and the Android package name.
-- Not renamed yet: the user data directory (`~/.config/chromium` on Linux). Changing it moves
-  existing profiles. (The Linux app_id / WM_CLASS is `enclave` since patch 0016.)
+- The Linux user data directory is `~/.config/enclave` (cache `~/.cache/enclave`) since
+  2026-11-29: `rebrand()` edits `data_dir_basename` in `chrome/common/chrome_paths_linux.cc` and
+  stops the build if that line is gone. Profiles in `~/.config/chromium` are not moved
+  automatically; move the directory by hand while the browser is closed. (The Linux app_id /
+  WM_CLASS is `enclave` since patch 0016.)
 
 ## Profiles in Shard: one space per profile, matched by name (2026-11-26)
 
@@ -94,5 +97,6 @@
 - The pairing is per device (Shard allows one per app and device), shared by profiles.
 - Slots have their own ids, so a rename does not move data; a rename onto another slot's
   name merges the two.
-- Untagged logins go to the oldest slot ("primary"): logins made in Shard's own UI
-  must land somewhere, and only one profile may own them.
+- Untagged logins belong to no profile (owner, 2026-11-29): passwords live in the browser
+  only with a profile tag. Before, they went to the oldest slot ("primary"), so one
+  profile got every password made in Shard or imported there and the others none.

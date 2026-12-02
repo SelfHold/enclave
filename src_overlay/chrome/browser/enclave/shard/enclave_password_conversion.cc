@@ -341,6 +341,8 @@ CloudLogin LoginFromCredential(const StoredCredential& cred,
     (*login.mutable_extra())[key] = std::move(value);
   }
   if (!profile_tag.empty()) {
+    (*login.mutable_labels())[std::string(kProfileExtraKey)] =
+        std::string(profile_tag);
     (*login.mutable_extra())[std::string(kProfileExtraKey)] =
         std::string(profile_tag);
   }
@@ -348,19 +350,25 @@ CloudLogin LoginFromCredential(const StoredCredential& cred,
 }
 
 std::string ProfileTagOf(const CloudLogin& login) {
+  // A Shard that knows labels removes the extra copy when the user changes
+  // the label, so the label wins and a stale copy cannot remain.
+  if (auto it = login.labels().find(std::string(kProfileExtraKey));
+      it != login.labels().end()) {
+    return it->second;
+  }
   auto it = login.extra().find(std::string(kProfileExtraKey));
   return it == login.extra().end() ? std::string() : it->second;
 }
 
-bool OwnsLogin(std::string_view tag, std::string_view slot, bool primary) {
+bool OwnsLogin(std::string_view tag, std::string_view slot) {
   if (slot.empty()) {
     return false;  // The profile's slot is not known yet.
   }
-  return tag.empty() ? primary : tag == slot;
+  return tag == slot;
 }
 
-bool OwnsLogin(const CloudLogin& login, std::string_view slot, bool primary) {
-  return OwnsLogin(ProfileTagOf(login), slot, primary);
+bool OwnsLogin(const CloudLogin& login, std::string_view slot) {
+  return OwnsLogin(ProfileTagOf(login), slot);
 }
 
 StoredCredential CredentialFromLogin(const CloudLogin& login) {
@@ -427,6 +435,11 @@ void KeepLocalOnlyFields(const StoredCredential& local, StoredCredential& out) {
 }
 
 void KeepForeignExtra(const CloudLogin& remote, CloudLogin& out) {
+  for (const auto& [key, value] : remote.labels()) {
+    if (!base::StartsWith(key, kExtraPrefix)) {
+      (*out.mutable_labels())[key] = value;
+    }
+  }
   size_t foreign = 0;
   for (const auto& [key, value] : remote.extra()) {
     if (!base::StartsWith(key, kExtraPrefix)) {

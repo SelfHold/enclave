@@ -20,7 +20,7 @@ class ShardPasswordBackend;
 // password store, and EnclaveShardService on SyncService. So each side
 // checks in here under the profile directory, in any order, and checks out
 // (null) on shutdown. While both are here, the backend follows the
-// controller: connection, slot, primary flag and LOGIN changes. UI thread.
+// controller: connection, slot and LOGIN changes. UI thread.
 class ShardPasswordLink {
  public:
   ShardPasswordLink() = delete;

@@ -30,8 +30,8 @@ namespace enclave {
 // straight to Shard. Shard keeps its own copy on the device and serves
 // reads while offline, so there is no second copy of the secrets on disk.
 //
-// Logins carry extra["enclave.profile"] = slot; a profile sees its own logins,
-// and the primary profile also the untagged ones (SHARD.md, "Browser
+// Logins carry extra["enclave.profile"] = slot; a profile sees only its own
+// logins, untagged ones belong to no profile (SHARD.md, "Browser
 // profiles"). Without a usable connection (sync off, no scope, Shard
 // locked or missing) the store is empty and refuses writes.
 //
@@ -47,11 +47,9 @@ class ShardPasswordBackend : public password_manager::PasswordStoreBackend {
   ~ShardPasswordBackend() override;
 
   // `client` null: no usable connection. Otherwise the logins of `slot`
-  // (`primary`: plus the untagged ones) are loaded again. `client` must
-  // outlive the next call of SetConnection or Shutdown.
-  void SetConnection(shard::ConnectorClient* client,
-                     std::string slot,
-                     bool primary);
+  // are loaded again. `client` must outlive the next call of SetConnection
+  // or Shutdown.
+  void SetConnection(shard::ConnectorClient* client, std::string slot);
   // Watch reported a LOGIN change.
   void OnRemoteLoginsChanged();
 
@@ -212,7 +210,6 @@ class ShardPasswordBackend : public password_manager::PasswordStoreBackend {
 
   raw_ptr<shard::ConnectorClient> client_ = nullptr;
   std::string slot_;
-  bool primary_ = false;
   // Bumped on every new connection: replies of an older one are dropped.
   int generation_ = 0;
 

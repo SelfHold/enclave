@@ -58,8 +58,7 @@ message ReplicaIndex {
 message ProfileSlot {
   optional string id = 1;          // 8 hex digits, never reused.
   optional string name = 2;
-  optional int64 created_ms = 3;   // The oldest slot is the primary one: it
-                                   // owns logins without a profile tag.
+  optional int64 created_ms = 3;   // The oldest slot wins a name clash.
   optional int64 renamed_ms = 4;   // Last name change (the newest name wins).
 }
 

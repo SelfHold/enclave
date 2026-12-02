@@ -206,30 +206,55 @@ TEST(EnclavePasswordConversionTest, NewerWins) {
 TEST(EnclavePasswordConversionTest, OwnershipTaggedOwn) {
   CloudLogin login = LoginFromCredential(MakeCredential(), "slot-a");
   EXPECT_EQ(ProfileTagOf(login), "slot-a");
-  EXPECT_TRUE(OwnsLogin(login, "slot-a", /*primary=*/false));
-  EXPECT_TRUE(OwnsLogin(login, "slot-a", /*primary=*/true));
+  EXPECT_TRUE(OwnsLogin(login, "slot-a"));
 }
 
 TEST(EnclavePasswordConversionTest, OwnershipTaggedOther) {
   CloudLogin login = LoginFromCredential(MakeCredential(), "slot-b");
-  EXPECT_FALSE(OwnsLogin(login, "slot-a", /*primary=*/false));
-  EXPECT_FALSE(OwnsLogin(login, "slot-a", /*primary=*/true));
+  EXPECT_FALSE(OwnsLogin(login, "slot-a"));
 }
 
-TEST(EnclavePasswordConversionTest, OwnershipUntaggedPrimary) {
+TEST(EnclavePasswordConversionTest, OwnershipUntaggedIsNoOnes) {
   CloudLogin login = LoginFromCredential(MakeCredential());
   EXPECT_EQ(ProfileTagOf(login), "");
-  EXPECT_TRUE(OwnsLogin(login, "slot-a", /*primary=*/true));
-}
-
-TEST(EnclavePasswordConversionTest, OwnershipUntaggedNotPrimary) {
-  CloudLogin login = LoginFromCredential(MakeCredential());
-  EXPECT_FALSE(OwnsLogin(login, "slot-a", /*primary=*/false));
+  EXPECT_FALSE(OwnsLogin(login, "slot-a"));
 }
 
 TEST(EnclavePasswordConversionTest, OwnershipNeedsASlot) {
-  EXPECT_FALSE(OwnsLogin("", "", /*primary=*/true));
-  EXPECT_FALSE(OwnsLogin("slot-a", "", /*primary=*/true));
+  EXPECT_FALSE(OwnsLogin("", ""));
+  EXPECT_FALSE(OwnsLogin("slot-a", ""));
+}
+
+TEST(EnclavePasswordConversionTest, ProfileTagIsALabel) {
+  CloudLogin login = LoginFromCredential(MakeCredential(), "slot-a");
+  EXPECT_EQ(login.labels().at(kProfileExtraKey), "slot-a");
+  // Also in extra, for a Shard without labels.
+  EXPECT_EQ(login.extra().at(kProfileExtraKey), "slot-a");
+  EXPECT_TRUE(LoginFromCredential(MakeCredential()).labels().empty());
+}
+
+TEST(EnclavePasswordConversionTest, LabelWinsOverExtra) {
+  // Moved to another profile in Shard.
+  CloudLogin login = LoginFromCredential(MakeCredential(), "slot-a");
+  (*login.mutable_labels())[kProfileExtraKey] = "slot-b";
+  EXPECT_EQ(ProfileTagOf(login), "slot-b");
+  EXPECT_FALSE(OwnsLogin(login, "slot-a"));
+  EXPECT_TRUE(OwnsLogin(login, "slot-b"));
+  // Written by a Shard without labels: extra only.
+  login.mutable_labels()->clear();
+  EXPECT_EQ(ProfileTagOf(login), "slot-a");
+  // Label removed in Shard: Shard drops the extra copy too.
+  login.mutable_extra()->erase(kProfileExtraKey);
+  EXPECT_EQ(ProfileTagOf(login), "");
+}
+
+TEST(EnclavePasswordConversionTest, KeepsOtherAppsLabels) {
+  CloudLogin remote = LoginFromCredential(MakeCredential(), "slot-b");
+  (*remote.mutable_labels())["other.app"] = "x";
+  CloudLogin out = LoginFromCredential(MakeCredential(), "slot-a");
+  KeepForeignExtra(remote, out);
+  EXPECT_EQ(out.labels().at("other.app"), "x");
+  EXPECT_EQ(out.labels().at(kProfileExtraKey), "slot-a");  // Ours.
 }
 
 TEST(EnclavePasswordConversionTest, ProfileTagIsNeverTrimmed) {

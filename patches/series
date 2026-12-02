@@ -14,3 +14,4 @@ enclave/0013-shard-android.patch
 enclave/0014-no-api-keys-infobar.patch
 enclave/0015-shard-android-passwords.patch
 enclave/0016-enclave-desktop-id.patch
+enclave/0017-profile-window-title.patch

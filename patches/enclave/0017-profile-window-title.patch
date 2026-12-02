@@ -1,0 +1,38 @@
+diff --git a/chrome/browser/ui/views/frame/browser_view.cc b/chrome/browser/ui/views/frame/browser_view.cc
+index 764e295293..c0cbd9f861 100644
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -32,7 +32,9 @@
+ #include "base/metrics/user_metrics.h"
+ #include "base/notreached.h"
+ #include "base/scoped_observation.h"
++#include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+@@ -3719,6 +3721,23 @@ std::u16string BrowserView::GetWindowTitle() const {
+     title = l10n_util::GetStringFUTF16(IDS_WINDOW_AUDIO_MUTING_MAC, title,
+                                        u"\U0001F507");
+   }
++#else
++  // Enclave: name the profile when there are several, so windows of
++  // different profiles can be told apart: "<page> - <profile> Enclave".
++  Profile* const profile = browser_->GetProfile();
++  if ((browser_->GetType() == BrowserWindowInterface::Type::TYPE_NORMAL ||
++       browser_->GetType() == BrowserWindowInterface::Type::TYPE_POPUP) &&
++      !profile->IsGuestSession() &&
++      g_browser_process->profile_manager()->GetNumberOfProfiles() > 1) {
++    const std::u16string product = l10n_util::GetStringUTF16(IDS_PRODUCT_NAME);
++    const std::u16string suffix = base::StrCat({u" - ", product});
++    const std::u16string profile_name = profiles::GetAvatarNameForProfile(
++        profile->GetOriginalProfile()->GetPath());
++    if (!profile_name.empty() && base::EndsWith(title, suffix)) {
++      title = base::StrCat({title.substr(0, title.size() - suffix.size()),
++                            u" - ", profile_name, u" ", product});
++    }
++  }
+ #endif
+   return title;
+ }

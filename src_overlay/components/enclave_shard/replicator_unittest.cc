@@ -12,6 +12,7 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/json/json_reader.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/task_environment.h"
@@ -415,8 +416,55 @@ TEST_F(ReplicatorTest, PairingKeepsSyncOn) {
   EXPECT_EQ(controller.state().message, "");
   // The profile got a slot named after it.
   EXPECT_EQ(controller.state().slot_name, "Work");
-  EXPECT_TRUE(controller.state().primary_slot);
   controller.Shutdown();
+}
+
+// Shard names the profile tags of logins from the "shard.labels" record
+// (CONNECTOR.md § 12.5); it is written when names change, not on every start.
+TEST_F(ReplicatorTest, ProfileNamesArePublishedForShard) {
+  store_.set_required_token("tok");
+  SharedPairing pairing(dir_.GetPath().AppendASCII("pairing.json"));
+  auto controller = std::make_unique<ShardController>(
+      store_.CreateTransport("a"), &pairing,
+      dir_.GetPath().AppendASCII("work").AppendASCII("profile.pb"), "Default",
+      "Work", "Enclave test", base::DoNothing());
+  controller->Start();
+  env_.RunUntilIdle();
+  controller->EnableSync();
+  env_.RunUntilIdle();
+  const std::string slot = controller->profile_slot();
+  ASSERT_FALSE(slot.empty());
+  ASSERT_TRUE(store_.items().contains("shard.labels"));
+  const auto& item = store_.items().at("shard.labels");
+  ASSERT_EQ(item.versions_size(), 1);
+  std::optional<base::DictValue> labels =
+      base::JSONReader::ReadDict(item.versions(0).data(), base::JSON_PARSE_RFC);
+  ASSERT_TRUE(labels);
+  // The key holds a dot, so no dotted paths.
+  const base::DictValue* all = labels->FindDict("labels");
+  const base::DictValue* profile = all ? all->FindDict("enclave.profile") : nullptr;
+  ASSERT_TRUE(profile);
+  ASSERT_TRUE(profile->FindString("name"));
+  EXPECT_EQ(*profile->FindString("name"), "Enclave profile");
+  const base::DictValue* values = profile->FindDict("values");
+  ASSERT_TRUE(values);
+  const std::string* name = values->FindString(slot);
+  ASSERT_TRUE(name);
+  EXPECT_EQ(*name, "Work");
+  const std::string revision = item.revision();
+  controller->Shutdown();
+  controller.reset();
+
+  // Started again with the same names: nothing new is written.
+  ShardController again(
+      store_.CreateTransport("a"), &pairing,
+      dir_.GetPath().AppendASCII("work").AppendASCII("profile.pb"), "Default",
+      "Work", "Enclave test", base::DoNothing());
+  again.Start();
+  env_.RunUntilIdle();
+  EXPECT_EQ(again.profile_slot(), slot);
+  EXPECT_EQ(store_.items().at("shard.labels").revision(), revision);
+  again.Shutdown();
 }
 
 TEST(ShardControllerTest, KeystoreKeyIsStablePerAppKeyAndSlot) {

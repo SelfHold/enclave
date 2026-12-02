@@ -99,10 +99,16 @@ devices share it.
   `p/<slot>/s/...`. The keystore key is per slot: `HKDF(AppKey, "enclave-keystore-v1/" + slot)`.
 - The 256-record limit is shared: the replicator counts the other profiles' records.
 - Passwords: Shard's password store is one per vault, so every login the browser
-  writes carries `extra["enclave.profile"] = <slot>`. A profile mirrors only its own logins;
-  untagged logins (made in Shard, other apps) belong to the primary profile, the slot
-  created first.
-- chrome://shard shows the profile's slot ("Work (primary)") and its share of records.
+  writes carries the label `labels["enclave.profile"] = <slot>` (CONNECTOR.md § 12.5),
+  and the same value in `extra` for a Shard without labels; the label wins when both are
+  there. Shard shows the label with the profile's name (record `shard.labels`, below),
+  filters by it, and the user can move a login to another profile there. A profile mirrors only its own logins;
+  untagged logins (made in Shard, other apps) belong to no profile and are never shown in
+  the browser (2026-11-29; before that they went to the slot created first). A login
+  mapped untagged by an older build is dropped from the profile's login DB, unless it
+  was changed locally: then it is written to Shard as a new login with the tag.
+  To bring passwords into a profile, import them there (CSV in chrome://password-manager).
+- chrome://shard shows the profile's slot ("Work") and its share of records.
 
 ### Records (limit: 256 records, 256 KiB each, every write kept forever)
 
@@ -113,6 +119,7 @@ mtime + device), zlib-compressed.
 | Key | Contents | Written |
 |---|---|---|
 | `profiles` | profile slots (`ProfileSlots`), not under a prefix | on enable / rename |
+| `shard.labels` | JSON for Shard: the name of every slot (`enclave.profile` label values), not under a prefix | when a slot name changes |
 | `meta` | format version, list of shards | on shard layout change |
 | `t/<type>/<n>` | entities of one type, `n = hash(id) % shards(type)` | 60 s after a change |
 | `h/<yyyy>-W<ww>` | history visits of one ISO week | at most every 4 h and at exit |
@@ -181,8 +188,8 @@ the owner chose a backend directly on Shard instead of bringing the login DB bac
 - No copy of the secrets on disk: Shard keeps its own copy on the device and answers
   while offline (§ 12.4). Without a usable connection (sync off, no `passwords` scope,
   Shard locked or not installed) the store is empty and writes fail.
-- Profiles as on desktop: the backend sees its slot's logins (plus the untagged ones in the
-  primary profile) and tags every write with `enclave.profile`.
+- Profiles as on desktop: the backend sees only its slot's logins (never the untagged ones)
+  and tags every write with `enclave.profile`.
 - Two Shard entries with the same Chromium key (a conflict copy): one is shown, the
   other stays hidden until the first is gone.
 - Joining: `EnclaveShardService` cannot depend on the password store on Android

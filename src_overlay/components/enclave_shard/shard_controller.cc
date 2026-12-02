@@ -35,6 +35,9 @@ constexpr base::FilePath::CharType kStateFileName[] =
     FILE_PATH_LITERAL("shard_state.json");
 constexpr char kPasswordsScope[] = "passwords";
 constexpr char kProfilesKey[] = "profiles";
+// Names of the labels this app puts on logins (CONNECTOR.md § 12.5).
+constexpr char kLabelsKey[] = "shard.labels";
+constexpr char kProfileLabel[] = "enclave.profile";
 constexpr char kSlotPrefix[] = "p/";
 constexpr char kKeystoreInfo[] = "enclave-keystore-v1/";
 constexpr size_t kKeystoreKeyLength = 16;  // As LoopbackServer's own keys.
@@ -550,14 +553,12 @@ void ShardController::UseSlot(const std::string& slot_id,
   state_.slot_id = slot_id;
   state_.slot_name = slot ? slot->name() : state_.profile_name;
   state_.slot_names.clear();
-  const records::ProfileSlot* primary = nullptr;
   for (const records::ProfileSlot& other : slots.slots()) {
     state_.slot_names.push_back(other.name());
-    if (!primary || OlderSlot(other, *primary)) {
-      primary = &other;
-    }
   }
-  state_.primary_slot = primary && primary->id() == slot_id;
+  if (slot) {
+    PublishLabels(LabelsFor(slots), /*retry=*/true);
+  }
 
   if (saved_.slot_id != slot_id || saved_.slot_name != state_.profile_name) {
     saved_.slot_id = slot_id;
@@ -576,6 +577,77 @@ void ShardController::UseSlot(const std::string& slot_id,
                                    weak_factory_.GetWeakPtr()));
   }
   Notify();
+}
+
+// --- label names -------------------------------------------------------------
+
+base::DictValue ShardController::LabelsFor(
+    const records::ProfileSlots& slots) {
+  base::DictValue values;
+  for (const records::ProfileSlot& slot : slots.slots()) {
+    values.Set(slot.id(), slot.name());
+  }
+  base::DictValue profile;
+  profile.Set("name", "Enclave profile");
+  profile.Set("values", std::move(values));
+  base::DictValue labels;
+  labels.Set(kProfileLabel, std::move(profile));
+  base::DictValue record;
+  record.Set("labels", std::move(labels));
+  return record;
+}
+
+void ShardController::PublishLabels(base::DictValue wanted, bool retry) {
+  // Shard shows these names next to the logins' slot ids. Written only when
+  // they differ: every write stays in Shard's journals.
+  if (state_.phase != Phase::kReady || labels_in_flight_) {
+    return;  // The next ResolveSlot publishes them.
+  }
+  labels_in_flight_ = true;
+  pb::GetRequest request;
+  request.set_key(kLabelsKey);
+  client_->Get(request,
+               base::BindOnce(&ShardController::OnLabelsRead,
+                              weak_factory_.GetWeakPtr(), std::move(wanted),
+                              retry));
+}
+
+void ShardController::OnLabelsRead(base::DictValue wanted,
+                                   bool retry,
+                                   Status status,
+                                   pb::Item item) {
+  if (!status.ok()) {
+    labels_in_flight_ = false;
+    return;  // Only names for display: tried again on the next ResolveSlot.
+  }
+  if (item.versions_size() == 1) {
+    std::optional<base::DictValue> current = base::JSONReader::ReadDict(
+        item.versions(0).data(), base::JSON_PARSE_RFC);
+    if (current && *current == wanted) {
+      labels_in_flight_ = false;
+      return;
+    }
+  }
+  std::string text;
+  base::JSONWriter::Write(wanted, &text);
+  pb::PutRequest put;
+  put.set_key(kLabelsKey);
+  put.set_data(std::move(text));
+  put.set_base(item.revision());
+  client_->Put(put, base::BindOnce(&ShardController::OnLabelsWritten,
+                                   weak_factory_.GetWeakPtr(),
+                                   std::move(wanted), retry));
+}
+
+void ShardController::OnLabelsWritten(base::DictValue wanted,
+                                      bool retry,
+                                      Status status,
+                                      pb::Item item) {
+  labels_in_flight_ = false;
+  if (status.code == Code::kAborted && retry) {
+    // Another profile or device wrote them meanwhile: compare again.
+    PublishLabels(std::move(wanted), /*retry=*/false);
+  }
 }
 
 void ShardController::SetProfileName(std::string name) {
@@ -886,7 +958,6 @@ base::DictValue ShardController::StateAsDict() const {
   dict.Set("coreVersion", state_.core_version);
   dict.Set("profileName", state_.profile_name);
   dict.Set("slotName", state_.slot_name);
-  dict.Set("primarySlot", state_.primary_slot);
   base::ListValue slot_names;
   for (const std::string& name : state_.slot_names) {
     slot_names.Append(name);
