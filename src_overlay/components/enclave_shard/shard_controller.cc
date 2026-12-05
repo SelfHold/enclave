@@ -23,7 +23,9 @@
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "base/task/bind_post_task.h"
 #include "components/enclave_shard/connector_address.h"
+#include "components/enclave_shard/loopback_bridge.h"
 #include "crypto/hash.h"
 #include "crypto/kdf.h"
 
@@ -240,6 +242,15 @@ records::ProfileSlots ShardController::MergeSlots(
 
 // --- start / stop --------------------------------------------------------------
 
+void ShardController::set_choose_profile(
+    bool choose,
+    ClearLocalDataCallback clear_local_data) {
+  DCHECK(!loaded_);
+  choose_profile_ = choose;
+  state_.choose_profile = choose;
+  clear_local_data_ = std::move(clear_local_data);
+}
+
 void ShardController::Start() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   shared_->AddObserver(this);
@@ -267,10 +278,22 @@ void ShardController::OnSavedLoaded(std::optional<std::string> text) {
       if (const std::string* s = dict->FindString("slot_name")) {
         saved_.slot_name = *s;
       }
+      if (const std::string* s = dict->FindString("chosen_name")) {
+        saved_.chosen_name = *s;
+      }
+      saved_.clear_pending = dict->FindBool("clear_pending").value_or(false);
     }
   }
   loaded_ = true;
+  if (choose_profile_ && !saved_.chosen_name.empty()) {
+    state_.profile_name = saved_.chosen_name;
+  }
   state_.enabled = saved_.enabled;
+  if (saved_.clear_pending) {
+    // The app stopped during a switch. The old slot is already forgotten, so
+    // nothing replicates into it; finish clearing before the new one.
+    ClearLocalData();
+  }
   if (shared_->loaded()) {
     applied_token_ = shared_->data().token;
     applied_paired_ = shared_->data().paired;
@@ -287,6 +310,7 @@ void ShardController::Shutdown() {
   shut_down_ = true;
   shared_->RemoveObserver(this);
   retry_timer_.Stop();
+  reset_retry_timer_.Stop();
   watch_.reset();
   if (replicator_) {
     replicator_->FlushNow();
@@ -303,6 +327,12 @@ void ShardController::Save() {
   dict.Set("key_id", saved_.key_id);
   dict.Set("slot_id", saved_.slot_id);
   dict.Set("slot_name", saved_.slot_name);
+  if (!saved_.chosen_name.empty()) {
+    dict.Set("chosen_name", saved_.chosen_name);
+  }
+  if (saved_.clear_pending) {
+    dict.Set("clear_pending", true);
+  }
   std::string text;
   base::JSONWriter::Write(dict, &text);
   file_runner_->PostTask(FROM_HERE,
@@ -440,7 +470,7 @@ void ShardController::MaybeStartReplication() {
       state_.phase == Phase::kReady || state_.phase == Phase::kOffline;
   if (!saved_.enabled || !state_.enabled || !state_.paired || !usable ||
       (replicator_ && replicator_->running()) || slot_in_flight_ ||
-      app_key_in_flight_) {
+      app_key_in_flight_ || clearing_) {
     return;
   }
   if (state_.phase != Phase::kReady && saved_.slot_id.empty()) {
@@ -480,6 +510,18 @@ void ShardController::OnSlotsRead(Status status, pb::Item item) {
     }
   }
   records::ProfileSlots slots = MergeSlots(versions);
+  if (choose_profile_ && saved_.chosen_name.empty()) {
+    // Offer the vault's profiles; ChooseProfile resolves again.
+    slot_in_flight_ = false;
+    state_.choosing_profile = true;
+    state_.slot_names.clear();
+    for (const records::ProfileSlot& slot : slots.slots()) {
+      state_.slot_names.push_back(slot.name());
+    }
+    Notify();
+    return;
+  }
+  state_.choosing_profile = false;
   bool rename = false;
   std::string slot_id = ChooseSlot(slots, saved_.slot_id, saved_.slot_name,
                                    state_.profile_name, &rename);
@@ -571,7 +613,8 @@ void ShardController::UseSlot(const std::string& slot_id,
     replicator_->Stop();
     replicator_.reset();
   }
-  if ((!replicator_ || !replicator_->running()) && !app_key_in_flight_) {
+  if ((!replicator_ || !replicator_->running()) && !app_key_in_flight_ &&
+      !clearing_) {
     app_key_in_flight_ = true;
     client_->AppKey(base::BindOnce(&ShardController::OnAppKey,
                                    weak_factory_.GetWeakPtr()));
@@ -651,8 +694,8 @@ void ShardController::OnLabelsWritten(base::DictValue wanted,
 }
 
 void ShardController::SetProfileName(std::string name) {
-  if (name == state_.profile_name) {
-    return;
+  if (choose_profile_ || name == state_.profile_name) {
+    return;  // In choose_profile mode the name comes from ChooseProfile.
   }
   state_.profile_name = std::move(name);
   Notify();
@@ -660,6 +703,117 @@ void ShardController::SetProfileName(std::string name) {
       !slot_in_flight_) {
     ResolveSlot();
   }
+}
+
+void ShardController::ChooseProfile(std::string name) {
+  DCHECK(choose_profile_);
+  std::u16string text = base::UTF8ToUTF16(name);
+  base::TrimWhitespace(text, base::TRIM_ALL, &text);
+  name = base::UTF16ToUTF8(text);
+  if (name.empty() || clearing_ ||
+      (!state_.choosing_profile &&
+       NormalizeProfileName(name) ==
+           NormalizeProfileName(saved_.chosen_name))) {
+    return;  // Already this profile ("work" is "Work").
+  }
+  // A switch, not the first pick: this device already synced with a slot,
+  // and its local data is that profile's. Merging it into the new one would
+  // copy the old profile's bookmarks and history there.
+  const bool clear = clear_local_data_ &&
+                     (!saved_.slot_id.empty() || !state_.slot_id.empty());
+  if (clear && replicator_) {
+    // Whatever the old profile has not written yet goes out now; nothing
+    // after this point (the clearing) may reach its slot.
+    if (replicator_->running()) {
+      replicator_->FlushNow();
+    }
+    replicator_->Stop();
+    replicator_.reset();
+    replicator_slot_.clear();
+  }
+  saved_.chosen_name = name;
+  // Forget the slot used before: ChooseSlot would treat the new name as a
+  // rename of it, and that slot belongs to other devices too.
+  saved_.slot_id.clear();
+  saved_.slot_name.clear();
+  saved_.clear_pending = saved_.clear_pending || clear;
+  Save();
+  state_.profile_name = std::move(name);
+  state_.choosing_profile = false;
+  if (clear) {
+    // No slot until the new one is resolved: the password store lets go of
+    // the old profile's logins.
+    state_.slot_id.clear();
+    state_.slot_name.clear();
+    ClearLocalData();  // Notifies; resolves the new slot when done.
+    return;
+  }
+  Notify();
+  if (saved_.enabled && state_.paired && state_.phase == Phase::kReady &&
+      !slot_in_flight_) {
+    ResolveSlot();
+  }
+}
+
+void ShardController::ClearLocalData() {
+  if (!clear_local_data_) {
+    // Nothing can clear (tests, desktop): drop the flag, merge as before.
+    saved_.clear_pending = false;
+    Save();
+    return;
+  }
+  clearing_ = true;
+  replica_reset_ = false;
+  state_.switching_profile = true;
+  Notify();
+  // First the local server forgets the old profile: with a random key, the
+  // next replicator start (whatever slot, even the same one) resets it and
+  // exports nothing of what the client did meanwhile. Only then may the
+  // client delete, so its deletions never reach a slot. Retried until the
+  // sync engine's server is there and answers.
+  ResetReplica();
+  reset_retry_timer_.Start(FROM_HERE, base::Seconds(1), this,
+                           &ShardController::ResetReplica);
+}
+
+void ShardController::ResetReplica() {
+  if (!clearing_ || replica_reset_) {
+    reset_retry_timer_.Stop();
+    return;
+  }
+  std::vector<uint8_t> key = base::RandBytesAsVector(kKeystoreKeyLength);
+  LoopbackBridge::Get().PostToReplica(
+      backend_file_,
+      base::BindOnce(
+          [](std::vector<uint8_t> key, base::OnceClosure reply,
+             LoopbackReplica& replica) {
+            replica.ResetWithKeystoreKey(std::move(key));
+            std::move(reply).Run();
+          },
+          std::move(key),
+          base::BindPostTaskToCurrentDefault(base::BindOnce(
+              &ShardController::OnReplicaReset, weak_factory_.GetWeakPtr()))));
+}
+
+void ShardController::OnReplicaReset() {
+  if (!clearing_ || replica_reset_) {
+    return;  // A retry answered too.
+  }
+  replica_reset_ = true;
+  reset_retry_timer_.Stop();
+  clear_local_data_.Run(base::BindOnce(&ShardController::OnLocalDataCleared,
+                                       weak_factory_.GetWeakPtr()));
+}
+
+void ShardController::OnLocalDataCleared() {
+  clearing_ = false;
+  state_.switching_profile = false;
+  saved_.clear_pending = false;
+  Save();
+  Notify();
+  // The new slot's key resets the local server: the client's deletions of
+  // the old data never leave this device.
+  MaybeStartReplication();
 }
 
 void ShardController::OnAppKey(Status status, pb::AppKeyReply reply) {
@@ -673,8 +827,9 @@ void ShardController::OnAppKey(Status status, pb::AppKeyReply reply) {
     Notify();
     return;
   }
-  if (state_.slot_id.empty() || !saved_.enabled || !state_.enabled) {
-    return;
+  if (state_.slot_id.empty() || !saved_.enabled || !state_.enabled ||
+      clearing_) {
+    return;  // OnLocalDataCleared asks again.
   }
   if (saved_.vault_id.empty()) {
     saved_.vault_id = state_.vault_id;
@@ -963,6 +1118,9 @@ base::DictValue ShardController::StateAsDict() const {
     slot_names.Append(name);
   }
   dict.Set("slotNames", std::move(slot_names));
+  dict.Set("chooseProfile", state_.choose_profile);
+  dict.Set("choosingProfile", state_.choosing_profile);
+  dict.Set("switchingProfile", state_.switching_profile);
   dict.Set("replicating", replicator_ && replicator_->running());
   const Replicator::Stats& stats =
       replicator_ ? replicator_->stats() : state_.replication;

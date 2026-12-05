@@ -1,0 +1,26 @@
+diff --git a/chrome/common/extensions/api/api_sources.gni b/chrome/common/extensions/api/api_sources.gni
+index d4d6caaa4cf8c..d669fc6cd3331 100644
+--- a/chrome/common/extensions/api/api_sources.gni
++++ b/chrome/common/extensions/api/api_sources.gni
+@@ -60,6 +60,9 @@ if (enable_guest_view) {
+ # registration. These do not generate the strong C++ types.
+ uncompiled_sources_ = [
+   "action.json",
++  # Enclave: MV2 extensions (uBlock Origin) declare browser_action. Without the
++  # schema the renderer's bindings crash on desktop-android ("Unknown API").
++  "browser_action.json",
+   "browsing_data.json",
+   "commands.json",
+   "extension.json",
+@@ -136,10 +139,7 @@ if (enable_extensions) {
+     schema_sources_ += [ "pdf_viewer_private.idl" ]
+   }
+ 
+-  uncompiled_sources_ += [
+-    "browser_action.json",
+-    "page_action.json",
+-  ]
++  uncompiled_sources_ += [ "page_action.json" ]
+ 
+   if (is_chromeos) {
+     uncompiled_sources_ += [

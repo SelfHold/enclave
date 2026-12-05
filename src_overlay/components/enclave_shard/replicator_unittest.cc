@@ -3,6 +3,7 @@
 
 #include "components/enclave_shard/replicator.h"
 
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <string>
@@ -15,6 +16,7 @@
 #include "base/json/json_reader.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "components/enclave_shard/shard_controller.h"
@@ -465,6 +467,212 @@ TEST_F(ReplicatorTest, ProfileNamesArePublishedForShard) {
   EXPECT_EQ(again.profile_slot(), slot);
   EXPECT_EQ(store_.items().at("shard.labels").revision(), revision);
   again.Shutdown();
+}
+
+// Android: the one browser profile has no name, so the user picks the vault
+// profile. No slot is made before that; the pick joins by name, survives a
+// restart, and switching to a new name never renames the shared slot.
+TEST_F(ReplicatorTest, ChosenProfileJoinsDesktopSlot) {
+  store_.set_required_token("tok");
+  SharedPairing desktop_pairing(dir_.GetPath().AppendASCII("desktop.json"));
+  ShardController desktop(
+      store_.CreateTransport("a"), &desktop_pairing,
+      dir_.GetPath().AppendASCII("work").AppendASCII("profile.pb"), "Default",
+      "Work", "Enclave test", base::DoNothing());
+  desktop.Start();
+  env_.RunUntilIdle();
+  desktop.EnableSync();
+  env_.RunUntilIdle();
+  const std::string work = desktop.profile_slot();
+  ASSERT_FALSE(work.empty());
+
+  auto slot_names = [&] {
+    records::ProfileSlots slots;
+    const auto& item = store_.items().at("profiles");
+    EXPECT_EQ(item.versions_size(), 1);
+    slots.ParseFromString(item.versions(0).data());
+    std::vector<std::string> names;
+    for (const auto& slot : slots.slots()) {
+      names.push_back(slot.name());
+    }
+    std::sort(names.begin(), names.end());
+    return names;
+  };
+
+  SharedPairing phone_pairing(dir_.GetPath().AppendASCII("phone.json"));
+  const base::FilePath phone_file =
+      dir_.GetPath().AppendASCII("phone").AppendASCII("profile.pb");
+  auto phone = std::make_unique<ShardController>(
+      store_.CreateTransport("b"), &phone_pairing, phone_file, "Default",
+      "Default", "Enclave test", base::DoNothing());
+  phone->set_choose_profile(true);
+  phone->Start();
+  env_.RunUntilIdle();
+  phone->EnableSync();
+  env_.RunUntilIdle();
+  EXPECT_TRUE(phone->state().enabled);
+  EXPECT_TRUE(phone->state().choosing_profile);
+  EXPECT_TRUE(phone->profile_slot().empty());
+  EXPECT_EQ(phone->state().slot_names, std::vector<std::string>{"Work"});
+  EXPECT_EQ(slot_names(), std::vector<std::string>{"Work"});
+
+  phone->ChooseProfile("  work ");
+  env_.RunUntilIdle();
+  EXPECT_FALSE(phone->state().choosing_profile);
+  EXPECT_EQ(phone->profile_slot(), work);
+  EXPECT_EQ(phone->StateAsDict().FindBool("chooseProfile"), true);
+  phone->Shutdown();
+  phone.reset();
+
+  // Restarted: the pick is kept, a browser profile name is ignored.
+  ShardController again(store_.CreateTransport("b"), &phone_pairing,
+                        phone_file, "Default", "Default", "Enclave test",
+                        base::DoNothing());
+  again.set_choose_profile(true);
+  again.Start();
+  env_.RunUntilIdle();
+  again.SetProfileName("Something");
+  env_.RunUntilIdle();
+  EXPECT_FALSE(again.state().choosing_profile);
+  EXPECT_EQ(again.profile_slot(), work);
+
+  // A new profile gets its own slot; Work keeps its name.
+  again.ChooseProfile("Phone");
+  env_.RunUntilIdle();
+  EXPECT_NE(again.profile_slot(), work);
+  EXPECT_FALSE(again.profile_slot().empty());
+  EXPECT_EQ(slot_names(), (std::vector<std::string>{"Phone", "Work"}));
+  EXPECT_EQ(desktop.profile_slot(), work);
+  again.Shutdown();
+  desktop.Shutdown();
+}
+
+// Switching the phone to another vault profile clears its local data
+// first; neither the clearing nor the old profile's data reaches a slot.
+TEST_F(ReplicatorTest, SwitchingProfileClearsWithoutTouchingVault) {
+  store_.set_required_token("tok");
+  const base::FilePath desktop_file =
+      dir_.GetPath().AppendASCII("work").AppendASCII("profile.pb");
+  FakeReplica desktop_replica(desktop_file);
+  SharedPairing desktop_pairing(dir_.GetPath().AppendASCII("desktop.json"));
+  ShardController desktop(store_.CreateTransport("a"), &desktop_pairing,
+                          desktop_file, "Default", "Work", "Enclave test",
+                          base::DoNothing());
+  desktop.Start();
+  env_.RunUntilIdle();
+  desktop.EnableSync();
+  env_.RunUntilIdle();
+  const std::string work = desktop.profile_slot();
+  ASSERT_FALSE(work.empty());
+  desktop_replica.Commit(Bookmark("32904_w", "work"));
+  Settle();
+  const std::string work_prefix = "p/" + work + "/";
+  ASSERT_EQ(IdsIn("t/32904/0", work_prefix),
+            std::vector<std::string>{"32904_w"});
+
+  // Entities of a stored record that are not tombstones.
+  auto live_in = [&](const std::string& prefix) {
+    std::vector<std::string> ids;
+    auto it = store_.items().find(prefix + "t/32904/0");
+    if (it == store_.items().end()) {
+      return ids;
+    }
+    std::string raw;
+    records::Shard shard;
+    EXPECT_TRUE(
+        compression::GzipUncompress(it->second.versions(0).data(), &raw));
+    EXPECT_TRUE(shard.ParseFromString(raw));
+    for (const records::Entry& entry : shard.entries()) {
+      if (!entry.entity().entity().deleted()) {
+        ids.push_back(entry.entity().entity().id_string());
+      }
+    }
+    return ids;
+  };
+
+  SharedPairing phone_pairing(dir_.GetPath().AppendASCII("phone.json"));
+  const base::FilePath phone_file =
+      dir_.GetPath().AppendASCII("phone").AppendASCII("profile.pb");
+  auto phone_replica = std::make_unique<FakeReplica>(phone_file);
+  int clears = 0;
+  int resets_before_clear = -1;
+  base::OnceClosure held;  // A clear that has not finished.
+  bool finish_clear = true;
+  auto clear = base::BindLambdaForTesting([&](base::OnceClosure done) {
+    ++clears;
+    resets_before_clear = phone_replica->resets_;
+    // The client deletes its copy and commits the deletion.
+    sync_pb::LoopbackServerEntity gone = Bookmark("32904_w", "work");
+    gone.mutable_entity()->set_deleted(true);
+    phone_replica->Commit(gone);
+    if (finish_clear) {
+      std::move(done).Run();
+    } else {
+      held = std::move(done);
+    }
+  });
+  auto phone = std::make_unique<ShardController>(
+      store_.CreateTransport("b"), &phone_pairing, phone_file, "Default",
+      "Default", "Enclave test", base::DoNothing());
+  phone->set_choose_profile(true, clear);
+  phone->Start();
+  env_.RunUntilIdle();
+  phone->EnableSync();
+  env_.RunUntilIdle();
+
+  // The first pick merges: nothing is cleared.
+  phone->ChooseProfile("Work");
+  env_.RunUntilIdle();
+  EXPECT_EQ(clears, 0);
+  EXPECT_EQ(phone->profile_slot(), work);
+  EXPECT_TRUE(phone_replica->entities_.contains("32904_w"));
+
+  // A switch: the local server is reset before the client deletes.
+  const int resets = phone_replica->resets_;
+  phone->ChooseProfile("Home");
+  env_.RunUntilIdle();
+  Settle();
+  EXPECT_EQ(clears, 1);
+  EXPECT_GT(resets_before_clear, resets);
+  EXPECT_FALSE(phone->state().switching_profile);
+  const std::string home = phone->profile_slot();
+  ASSERT_FALSE(home.empty());
+  EXPECT_NE(home, work);
+  EXPECT_EQ(live_in(work_prefix), std::vector<std::string>{"32904_w"});
+  EXPECT_TRUE(live_in("p/" + home + "/").empty());
+  EXPECT_FALSE(phone_replica->entities_.contains("32904_w"));
+
+  // The same profile in other case is no switch.
+  phone->ChooseProfile(" home");
+  env_.RunUntilIdle();
+  EXPECT_EQ(clears, 1);
+
+  // The app stops in the middle of a switch back to Work: the next start
+  // finishes the clearing before anything syncs.
+  finish_clear = false;
+  phone->ChooseProfile("Work");
+  env_.RunUntilIdle();
+  EXPECT_EQ(clears, 2);
+  EXPECT_TRUE(phone->state().switching_profile);
+  EXPECT_TRUE(phone->profile_slot().empty());
+  phone->Shutdown();
+  phone.reset();
+  held.Reset();
+
+  finish_clear = true;
+  ShardController again(store_.CreateTransport("b"), &phone_pairing,
+                        phone_file, "Default", "Default", "Enclave test",
+                        base::DoNothing());
+  again.set_choose_profile(true, clear);
+  again.Start();
+  env_.RunUntilIdle();
+  Settle();
+  EXPECT_EQ(clears, 3);
+  EXPECT_EQ(again.profile_slot(), work);
+  EXPECT_EQ(live_in(work_prefix), std::vector<std::string>{"32904_w"});
+  EXPECT_TRUE(phone_replica->entities_.contains("32904_w"));
+  again.Shutdown();
+  desktop.Shutdown();
 }
 
 TEST(ShardControllerTest, KeystoreKeyIsStablePerAppKeyAndSlot) {

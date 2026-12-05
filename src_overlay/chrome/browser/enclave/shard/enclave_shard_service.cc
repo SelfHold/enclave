@@ -25,7 +25,13 @@
 #include "content/public/browser/browser_thread.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/bookmarks/bookmark_model_factory.h"
+#include "chrome/browser/browsing_data/chrome_browsing_data_remover_constants.h"
 #include "chrome/browser/enclave/shard/android/android_connector_transport.h"
+#include "chrome/browser/reading_list/reading_list_model_factory.h"
+#include "components/bookmarks/browser/bookmark_model.h"
+#include "components/reading_list/core/reading_list_model.h"
+#include "content/public/browser/browsing_data_remover.h"
 #else
 #include "components/enclave_shard/connector_address.h"
 #include "components/enclave_shard/cross_thread_transport.h"
@@ -49,6 +55,27 @@ std::unique_ptr<shard::ConnectorTransport> CreateTransport() {
       }));
 #endif
 }
+
+#if BUILDFLAG(IS_ANDROID)
+// Owns itself until the remover answers, which may be after the service is
+// gone: the remover keeps a raw pointer to it.
+class RemoverReply : public content::BrowsingDataRemover::Observer {
+ public:
+  explicit RemoverReply(base::OnceClosure done) : done_(std::move(done)) {}
+
+  void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
+    if (failed_data_types) {
+      LOG(WARNING) << "Enclave: could not clear synced data types "
+                   << failed_data_types;
+    }
+    std::move(done_).Run();
+    delete this;
+  }
+
+ private:
+  base::OnceClosure done_;
+};
+#endif
 
 // One pairing per device, shared by every profile (CONNECTOR.md § 5).
 shard::SharedPairing* GetSharedPairing(const base::FilePath& user_data_dir) {
@@ -79,6 +106,11 @@ EnclaveShardService::EnclaveShardService(Profile* profile)
       base::BindRepeating(&EnclaveShardService::RefreshTypes,
                           base::Unretained(this)));
 #if BUILDFLAG(IS_ANDROID)
+  // One browser profile without a name: the user picks which vault profile
+  // (a desktop one, or a new one) it syncs with, on chrome://shard.
+  controller_->set_choose_profile(
+      true, base::BindRepeating(&EnclaveShardService::ClearLocalSyncedData,
+                                weak_factory_.GetWeakPtr()));
   // No login DB on Android: the password store's backend is Shard itself
   // (ShardPasswordBackend), joined to this controller by the link.
   ShardPasswordLink::SetController(profile->GetPath(), controller_.get());
@@ -129,7 +161,59 @@ void EnclaveShardService::OnProfileNameChanged(
   }
 }
 
+void EnclaveShardService::ClearLocalSyncedData(base::OnceClosure done) {
+#if BUILDFLAG(IS_ANDROID)
+  clear_done_ = std::move(done);
+  ClearWhenLoaded();
+  if (clear_done_) {
+    // The remover skips bookmarks and the reading list until they load.
+    clear_wait_timer_.Start(FROM_HERE, base::Milliseconds(200), this,
+                            &EnclaveShardService::ClearWhenLoaded);
+  }
+#else
+  std::move(done).Run();
+#endif
+}
+
+void EnclaveShardService::ClearWhenLoaded() {
+#if BUILDFLAG(IS_ANDROID)
+  if (!clear_done_) {
+    clear_wait_timer_.Stop();
+    return;
+  }
+  bookmarks::BookmarkModel* bookmarks =
+      BookmarkModelFactory::GetForBrowserContext(profile_);
+  ReadingListModel* reading_list =
+      ReadingListModelFactory::GetForBrowserContext(profile_);
+  if ((bookmarks && !bookmarks->loaded()) ||
+      (reading_list && !reading_list->loaded())) {
+    return;  // The timer asks again.
+  }
+  clear_wait_timer_.Stop();
+  namespace constants = chrome_browsing_data_remover;
+  // Everything Shard replicates that lives on the device. Not passwords
+  // (Shard's store, they would go from the vault) and not open tabs.
+  const uint64_t mask = constants::DATA_TYPE_HISTORY |
+                        constants::DATA_TYPE_FORM_DATA |
+                        constants::DATA_TYPE_BOOKMARKS |
+                        constants::DATA_TYPE_READING_LIST;
+  profile_->GetBrowsingDataRemover()->RemoveAndReply(
+      base::Time(), base::Time::Max(), mask,
+      content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB,
+      new RemoverReply(base::BindOnce(
+          [](base::WeakPtr<EnclaveShardService> self,
+             base::OnceClosure done) {
+            if (self) {
+              std::move(done).Run();
+            }
+          },
+          weak_factory_.GetWeakPtr(), std::move(clear_done_))));
+#endif
+}
+
 void EnclaveShardService::Shutdown() {
+  clear_wait_timer_.Stop();
+  clear_done_.Reset();
   attributes_observation_.Reset();
   if (password_mirror_) {
     password_mirror_->Shutdown();

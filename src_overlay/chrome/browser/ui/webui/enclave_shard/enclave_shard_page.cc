@@ -61,6 +61,24 @@ const char kEnclaveShardHtml[] = R"BZL(<!doctype html>
       </div>
     </section>
 
+    <section id="profile" class="hm-card" aria-labelledby="profile-title" hidden>
+      <div class="cs-card-body">
+        <h2 id="profile-title" class="hm-section-title">Profile</h2>
+        <p id="profile-text" class="cs-text"></p>
+        <label class="cs-field">
+          <span class="hm-stat-card__label">Profile in Shard</span>
+          <select id="profile-select" class="hm-input"></select>
+        </label>
+        <label class="cs-field" id="profile-new-row" hidden>
+          <span class="hm-stat-card__label">New profile name</span>
+          <input id="profile-new" class="hm-input" type="text" maxlength="64" autocomplete="off" spellcheck="false">
+        </label>
+        <div class="cs-actions">
+          <button type="button" id="profile-use" class="hm-btn hm-btn--cyan">Use this profile</button>
+        </div>
+      </div>
+    </section>
+
     <section id="details" class="cs-details" aria-labelledby="details-title" hidden>
       <h2 id="details-title" class="hm-section-title">Sync</h2>
       <div class="hm-stat-cards">
@@ -274,6 +292,27 @@ body {
   color: var(--hm-text);
   white-space: nowrap;
 }
+
+/* Profile picker (Android: one browser profile, synced with a vault profile). */
+.cs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cs-field .hm-stat-card__label { margin-bottom: 0; }
+.hm-input {
+  width: 100%;
+  max-width: 360px;
+  height: 36px;
+  padding: 0 12px;
+  background: var(--hm-bg);
+  border: 1px solid var(--hm-border);
+  border-radius: 8px;
+  color: var(--hm-text);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+}
+.hm-input:focus-visible { outline: 1px solid var(--hm-accent); outline-offset: 2px; }
 
 .cs-details {
   display: flex;
@@ -641,6 +680,13 @@ const char kEnclaveShardJs[] = R"BZL('use strict';
     if (!s.enabled) {
       return 'Shard is ready. Turn on sync to start.';
     }
+    if (s.switchingProfile) {
+      return 'Switching to \u201c' + (s.profileName || '') +
+          '\u201d: clearing this phone\u2019s synced data.';
+    }
+    if (s.choosingProfile) {
+      return 'Pick a profile below to start syncing.';
+    }
     return s.replicating ? 'Syncing.' : 'Sync is on.';
   }
 
@@ -681,7 +727,8 @@ const char kEnclaveShardJs[] = R"BZL('use strict';
     $('pairing').hidden = !pairing;
     $('pairing-code').textContent = state.pairingCode || '--- ---';
 
-    $('details').hidden = !enabled || pairing;
+    renderProfile(enabled && !pairing);
+    $('details').hidden = !enabled || pairing || !!state.choosingProfile;
     $('stat-replicating').textContent = state.replicating ? 'Running' : 'Paused';
     const limit = state.recordLimit || 0;
     // The limit is shared by every profile of the vault.
@@ -694,6 +741,83 @@ const char kEnclaveShardJs[] = R"BZL('use strict';
         state.passwords ? 'Granted' : 'Not granted';
     $('disable').disabled = busy;
     $('remove').disabled = busy;
+  }
+
+  // '' in the select means "New profile...".
+  const NEW_PROFILE = '';
+  let shownSlots = null;
+
+  function chosenProfileName() {
+    const value = $('profile-select').value;
+    return value === NEW_PROFILE ? $('profile-new').value.trim() : value;
+  }
+
+  function updateProfileControls() {
+    const isNew = $('profile-select').value === NEW_PROFILE;
+    $('profile-new-row').hidden = !isNew;
+    const name = chosenProfileName();
+    const current = state.choosingProfile ? '' : (state.profileName || '');
+    $('profile-use').disabled = busy || !!state.switchingProfile || !name ||
+        name.toLowerCase() === current.toLowerCase();
+  }
+
+  function renderProfile(visible) {
+    $('profile').hidden = !visible || !state.chooseProfile;
+    if ($('profile').hidden) {
+      return;
+    }
+    const slots = state.slotNames || [];
+    const key = JSON.stringify(slots);
+    const select = $('profile-select');
+    if (key !== shownSlots) {
+      // Rebuild only when the list changes, so a pick in progress stays.
+      const keep =
+          shownSlots === null ? (state.profileName || '') : select.value;
+      shownSlots = key;
+      select.replaceChildren();
+      for (const name of slots) {
+        const option = document.createElement('option');
+        option.value = name;
+        option.textContent = name;
+        select.appendChild(option);
+      }
+      const option = document.createElement('option');
+      option.value = NEW_PROFILE;
+      option.textContent = 'New profile\u2026';
+      select.appendChild(option);
+      select.value = slots.includes(keep) ? keep :
+          (slots.length ? slots[0] : NEW_PROFILE);
+    }
+    $('profile-text').textContent = state.choosingProfile ?
+        'Sync is on. Pick the profile this phone syncs with: one from your ' +
+            'other devices, or a new one. Bookmarks and history already on ' +
+            'this phone merge into it.' :
+        'This phone syncs with \u201c' + (state.profileName || '') +
+            '\u201d. Switching replaces this phone\u2019s bookmarks, ' +
+            'history and autofill with the other profile\u2019s.';
+    updateProfileControls();
+  }
+
+  function onUseProfile() {
+    const name = chosenProfileName();
+    if (!name) {
+      return;
+    }
+    if (state.choosingProfile) {
+      chrome.send('chooseProfile', [name]);
+      return;
+    }
+    openConfirm({
+      title: 'Switch to \u201c' + name + '\u201d?',
+      text: 'Bookmarks, history, autofill and the reading list on this ' +
+          'phone are cleared, then \u201c' + name + '\u201d\u2019s come ' +
+          'in. \u201c' + (state.profileName || '') + '\u201d stays in ' +
+          'Shard unchanged; switch back to get it again. Passwords follow ' +
+          'the profile. Open tabs stay.',
+      ok: 'Switch',
+      kind: 'cyan',
+      action: () => chrome.send('chooseProfile', [name]),
+    });
   }
 
   function toast(kind, title, text) {
@@ -728,9 +852,30 @@ const char kEnclaveShardJs[] = R"BZL('use strict';
   }
 
   let lastFocus = null;
+  let confirmAction = null;
 
-  function openConfirm() {
+  const REMOVE_CONFIRM = {
+    title: 'Remove synced data?',
+    text: 'The records of this profile are deleted from Shard and sync is ' +
+        'switched off for it. Data on this device stays. Other devices keep ' +
+        'their own copies.',
+    ok: 'Remove',
+    kind: 'red',
+    action: () => {
+      busy = true;
+      render(state);
+      chrome.send('removeData');
+    },
+  };
+
+  function openConfirm(config) {
     lastFocus = document.activeElement;
+    $('confirm-title').textContent = config.title;
+    $('confirm-text').textContent = config.text;
+    const ok = $('confirm-ok');
+    ok.textContent = config.ok;
+    setVariant(ok, 'hm-btn--', config.kind);
+    confirmAction = config.action;
     $('confirm').hidden = false;
     $('confirm-cancel').focus();
   }
@@ -772,7 +917,10 @@ const char kEnclaveShardJs[] = R"BZL('use strict';
     $('cancel-pairing').addEventListener('click',
                                          () => chrome.send('cancelPairing'));
     $('disable').addEventListener('click', () => chrome.send('disable'));
-    $('remove').addEventListener('click', openConfirm);
+    $('remove').addEventListener('click', () => openConfirm(REMOVE_CONFIRM));
+    $('profile-select').addEventListener('change', updateProfileControls);
+    $('profile-new').addEventListener('input', updateProfileControls);
+    $('profile-use').addEventListener('click', onUseProfile);
     $('confirm-cancel').addEventListener('click', closeConfirm);
     $('confirm').addEventListener('click', (e) => {
       if (e.target === $('confirm')) {
@@ -780,10 +928,11 @@ const char kEnclaveShardJs[] = R"BZL('use strict';
       }
     });
     $('confirm-ok').addEventListener('click', () => {
+      const action = confirmAction;
       closeConfirm();
-      busy = true;
-      render(state);
-      chrome.send('removeData');
+      if (action) {
+        action();
+      }
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !$('confirm').hidden) {

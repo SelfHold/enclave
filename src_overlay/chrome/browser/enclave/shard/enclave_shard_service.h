@@ -8,6 +8,8 @@
 
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/timer/timer.h"
 #include "base/scoped_observation.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_attributes_storage_observer.h"
@@ -50,6 +52,10 @@ class EnclaveShardService : public KeyedService,
   std::string ProfileName() const;
 
   void RefreshTypes(syncer::DataTypeSet types);
+  // Android: before a switch to another vault profile, clears the local copy
+  // of the synced data (not passwords: those are Shard's own store there).
+  void ClearLocalSyncedData(base::OnceClosure done);
+  void ClearWhenLoaded();
 
   raw_ptr<Profile> profile_;
   base::ScopedObservation<ProfileAttributesStorage,
@@ -57,6 +63,9 @@ class EnclaveShardService : public KeyedService,
       attributes_observation_{this};
   std::unique_ptr<shard::ShardController> controller_;
   std::unique_ptr<KeyedService> password_mirror_;
+  base::OnceClosure clear_done_;
+  base::RepeatingTimer clear_wait_timer_;
+  base::WeakPtrFactory<EnclaveShardService> weak_factory_{this};
 };
 
 }  // namespace enclave

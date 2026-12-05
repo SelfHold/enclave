@@ -9,6 +9,22 @@ release and goes up by one with each of our own changes on the same Chromium.
 
 ## [Unreleased]
 
+### Added
+
+- **Profile choice on Android.** chrome://shard on a phone lists the profiles of your other
+  devices: pick one to sync with it, or make a new one. Until then nothing syncs, and the phone
+  no longer creates an empty profile named "Default". Switching to another profile later (after
+  a confirmation) replaces the phone's bookmarks, history, autofill and reading list with that
+  profile's, instead of merging them in; the old profile stays in Shard as it was.
+
+### Fixed
+
+- **Android: crash on "Add account to device".** Google sign-in is not offered on Android: this
+  build has no account manager, and microG made the first-run page think it had. The page
+  shows only "Continue"; sync goes through Shard (Settings, "Sync via Shard").
+- **Android: uBlock Origin's renderer crashed** with "Unknown API browserAction". The MV2
+  `browserAction` schema is now built on Android too.
+
 ## [158.0.8127.88-3] - 2026-12-02
 
 ### Added

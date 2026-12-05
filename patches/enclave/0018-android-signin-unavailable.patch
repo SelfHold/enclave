@@ -1,0 +1,65 @@
+diff --git a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+index 452f0286b83a0..a0d550489e8bf 100644
+--- a/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
++++ b/chrome/browser/signin/services/android/java/src/org/chromium/chrome/browser/signin/services/SigninManagerImpl.java
+@@ -246,6 +246,11 @@ class SigninManagerImpl implements SigninManager, AccountsChangeObserver {
+ 
+     @Override
+     public boolean isSigninSupported(boolean requireUpdatedPlayServices) {
++        // Enclave: microG passes the Play Services checks, but public builds have no account
++        // manager to sign in with.
++        if (!AccountManagerFacadeProvider.isAccountManagerAvailable()) {
++            return false;
++        }
+         if (requireUpdatedPlayServices) {
+             return ExternalAuthUtils.getInstance().canUseGooglePlayServices();
+         }
+diff --git a/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java b/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java
+index 969daa36ebcaf..6e27496e2d0ff 100644
+--- a/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java
++++ b/chrome/browser/ui/android/signin/java/src/org/chromium/chrome/browser/ui/signin/fullscreen_signin/FullscreenSigninMediator.java
+@@ -445,7 +445,9 @@ public class FullscreenSigninMediator
+     }
+ 
+     private boolean isSigninSupported(Profile profile) {
+-        return ExternalAuthUtils.getInstance().canUseGooglePlayServices()
++        // Enclave: no account manager in public builds, so the page offers only "Continue".
++        return AccountManagerFacadeProvider.isAccountManagerAvailable()
++                && ExternalAuthUtils.getInstance().canUseGooglePlayServices()
+                 && UserPrefs.get(profile).getBoolean(Pref.SIGNIN_ALLOWED)
+                 && !mConfig.shouldDisableSignin;
+     }
+diff --git a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+index 779a09fee674c..5fb8c31e0cc05 100644
+--- a/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
++++ b/components/signin/public/android/java/src/org/chromium/components/signin/AccountManagerFacadeProvider.java
+@@ -22,10 +22,13 @@ public class AccountManagerFacadeProvider {
+     // Holder needed to avoid init on instrumentation thread in tests.
+     private static class Holder {
+         private static final AccountManagerFacade INSTANCE;
++        // Enclave: false in public builds, which register no delegate on Android.
++        private static final boolean HAS_DELEGATE;
+ 
+         static {
+             AccountManagerDelegate delegate =
+                     ServiceLoaderUtil.maybeCreate(AccountManagerDelegate.class);
++            HAS_DELEGATE = delegate != null;
+             if (delegate == null) {
+                 delegate = new NullAccountManagerDelegate();
+             }
+@@ -33,6 +36,15 @@ public class AccountManagerFacadeProvider {
+         }
+     }
+ 
++    /**
++     * Enclave: whether a real account manager backs sign-in. Without one, adding or listing
++     * accounts is unsupported and sign-in must not be offered.
++     */
++    @AnyThread
++    public static boolean isAccountManagerAvailable() {
++        return sInstanceForTesting != null || Holder.HAS_DELEGATE;
++    }
++
+     private static @Nullable AccountManagerFacade sInstanceForTesting;
+ 
+     private AccountManagerFacadeProvider() {}

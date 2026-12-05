@@ -68,6 +68,14 @@ class ShardController : public ConnectorClient::WatchObserver,
     std::string slot_name;
     // Every profile slot of the vault, by name, for the page.
     std::vector<std::string> slot_names;
+    // The user picks the vault profile this browser profile syncs with
+    // (Android: one browser profile, no profile names).
+    bool choose_profile = false;
+    // Sync is on but no vault profile was picked yet: nothing replicates.
+    bool choosing_profile = false;
+    // Switching to another vault profile: the phone's synced data is being
+    // cleared before the new profile's data comes in.
+    bool switching_profile = false;
     Replicator::Stats replication;
   };
 
@@ -92,6 +100,18 @@ class ShardController : public ConnectorClient::WatchObserver,
   ShardController& operator=(const ShardController&) = delete;
   ~ShardController() override;
 
+  // Clears the browser's local copy of the synced data (bookmarks, history,
+  // ...) and runs `done` when it is gone. Never touches the vault.
+  using ClearLocalDataCallback =
+      base::RepeatingCallback<void(base::OnceClosure done)>;
+
+  // Call before Start(). The profile name then comes from ChooseProfile, not
+  // from the browser: no slot is made until the user picks one. With
+  // `clear_local_data`, switching from one vault profile to another first
+  // clears the local data, so that the old profile's data does not merge
+  // into the new one.
+  void set_choose_profile(bool choose,
+                          ClearLocalDataCallback clear_local_data = {});
   void Start();
   void Shutdown();
 
@@ -108,6 +128,11 @@ class ShardController : public ConnectorClient::WatchObserver,
   // The profile was renamed: renames its slot, or joins another device's
   // profile of that name.
   void SetProfileName(std::string name);
+  // choose_profile mode: sync with the vault profile `name`, an existing one
+  // or a new one. Joins by name and never renames the slot used before, which
+  // other devices share. On the first pick local data merges into the chosen
+  // profile; on a switch it is cleared first (see set_choose_profile).
+  void ChooseProfile(std::string name);
 
   const State& state() const { return state_; }
   base::DictValue StateAsDict() const;
@@ -154,6 +179,10 @@ class ShardController : public ConnectorClient::WatchObserver,
     std::string key_id;
     std::string slot_id;
     std::string slot_name;  // The name the slot had when last synced.
+    std::string chosen_name;  // choose_profile mode: the picked profile.
+    // A switch began clearing local data and has not finished: clear again
+    // before anything replicates.
+    bool clear_pending = false;
   };
 
   void OnSavedLoaded(std::optional<std::string> text);
@@ -184,6 +213,10 @@ class ShardController : public ConnectorClient::WatchObserver,
   void OnPairingResult(Status status, pb::PairingResult result);
   void HandleUnpaired(std::string message);
   void StopReplication();
+  void ClearLocalData();
+  void ResetReplica();
+  void OnReplicaReset();
+  void OnLocalDataCleared();
   void Notify();
 
   raw_ptr<SharedPairing> shared_;
@@ -200,6 +233,11 @@ class ShardController : public ConnectorClient::WatchObserver,
 
   Saved saved_;
   bool loaded_ = false;
+  bool choose_profile_ = false;
+  ClearLocalDataCallback clear_local_data_;
+  bool clearing_ = false;
+  bool replica_reset_ = false;
+  base::RepeatingTimer reset_retry_timer_;
   bool shut_down_ = false;
   State state_;
   std::string ticket_;

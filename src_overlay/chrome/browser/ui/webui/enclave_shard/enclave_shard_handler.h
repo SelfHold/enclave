@@ -47,6 +47,7 @@ class EnclaveShardHandler
   void HandleCancelPairing(const base::ListValue& args);
   void HandleDisable(const base::ListValue& args);
   void HandleRemoveData(const base::ListValue& args);
+  void HandleChooseProfile(const base::ListValue& args);
 
   void OnRemoved(shard::Status status);
   void SendState();

@@ -95,6 +95,20 @@ devices share it.
   the new name, joins it (the local server is reset with that slot's key and merges in).
   A rename on another device is kept as it is. Concurrent versions merge by id; the newest
   name wins.
+- Android (2026-12-03): one browser profile and no profile names, so the user picks the
+  vault profile on chrome://shard (`ShardController::set_choose_profile`, `ChooseProfile`).
+  With sync on and nothing picked, the controller only lists the slots and makes none. The
+  pick is kept in `shard_state.json` (`chosen_name`); browser renames are ignored. A pick
+  forgets the previous slot first, so it joins by name or makes a new slot and never renames
+  the old one, which other devices share. On the first pick the local server takes the new
+  slot's data and merges in its own, as on a desktop join. A switch from one picked profile
+  to another clears the phone's copy instead (bookmarks, history, autofill, reading list; not
+  passwords, which are Shard's store there, and not open tabs): the old replicator flushes
+  and stops, the local server is reset with a random key, then the browser deletes
+  (`ClearLocalDataCallback`), then the new slot is resolved. The random key makes the next
+  replicator start reset the server whatever the slot, so the client's deletions never
+  leave the device. `clear_pending` in `shard_state.json` repeats the clearing after a
+  restart in the middle of it.
 - A profile's records are `p/<slot>/meta`, `p/<slot>/t/...`, `p/<slot>/h/...`,
   `p/<slot>/s/...`. The keystore key is per slot: `HKDF(AppKey, "enclave-keystore-v1/" + slot)`.
 - The 256-record limit is shared: the replicator counts the other profiles' records.

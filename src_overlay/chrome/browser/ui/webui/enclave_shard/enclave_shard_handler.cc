@@ -43,6 +43,10 @@ void EnclaveShardHandler::RegisterMessages() {
       "removeData",
       base::BindRepeating(&EnclaveShardHandler::HandleRemoveData,
                           base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "chooseProfile",
+      base::BindRepeating(&EnclaveShardHandler::HandleChooseProfile,
+                          base::Unretained(this)));
 }
 
 void EnclaveShardHandler::OnJavascriptAllowed() {
@@ -90,6 +94,17 @@ void EnclaveShardHandler::HandleDisable(const base::ListValue& args) {
   AllowJavascript();
   if (shard::ShardController* sync = controller()) {
     sync->DisableSync();
+  }
+  SendState();
+}
+
+// args: [name]. Only in choose_profile mode (Android).
+void EnclaveShardHandler::HandleChooseProfile(const base::ListValue& args) {
+  AllowJavascript();
+  shard::ShardController* sync = controller();
+  if (sync && sync->state().choose_profile && !args.empty() &&
+      args[0].is_string()) {
+    sync->ChooseProfile(args[0].GetString());
   }
   SendState();
 }

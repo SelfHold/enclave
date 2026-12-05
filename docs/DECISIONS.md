@@ -100,3 +100,33 @@
 - Untagged logins belong to no profile (owner, 2026-11-29): passwords live in the browser
   only with a profile tag. Before, they went to the oldest slot ("primary"), so one
   profile got every password made in Shard or imported there and the others none.
+
+## Android: no Google sign-in (2026-12-03)
+
+- Public Chromium registers no `AccountManagerDelegate` on Android (Chrome's comes from
+  internal code), so `AccountManagerFacade` is `NullAccountManagerDelegate` and adding or
+  listing accounts throws. With microG installed the Play Services checks pass anyway, and the
+  first-run page offered "Add account to device", which crashed (first device run).
+- Patch 0018: `AccountManagerFacadeProvider.isAccountManagerAvailable()`; without it
+  `SigninManagerImpl.isSigninSupported` and the fullscreen sign-in page treat sign-in as
+  unsupported. Desktop sign-in is unchanged. Sync on Android is Shard only.
+
+## Android: MV2 `browserAction` schema (2026-12-03)
+
+- Chromium 158 builds `browser_action.json` only with `enable_extensions`; desktop-android
+  has `enable_extensions_core`, so the renderer knew the API from `_api_features.json` but had
+  no schema and crashed when uBlock Origin (MV2, `browser_action`) loaded.
+- Patch 0019 moves the schema into the common list. The functions
+  (`extension_action_api.cc`) are already built on Android. `page_action.json` stays desktop
+  only: uBlock does not use it.
+
+## Android: the user picks the vault profile (2026-12-03)
+
+- Profiles match by name, and Android has one unnamed profile ("Default"), so a phone made its
+  own empty slot and never met the desktop profiles. The owner wants the phone to sync with a
+  chosen desktop profile. chrome://shard on Android lists the vault's profiles plus "New
+  profile"; see "Browser profiles" in `SHARD.md`.
+- Switching between picked profiles clears the phone's synced data first rather than merging
+  it: the owner switches the one phone profile between desktop profiles, and a merge would
+  copy each profile's bookmarks and history into the next one. Nothing is lost: the old
+  profile stays in the vault. The first pick still merges, so data made before sync is kept.
