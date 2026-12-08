@@ -9,6 +9,8 @@ release and goes up by one with each of our own changes on the same Chromium.
 
 ## [Unreleased]
 
+## [158.0.8127.88-4] - 2026-12-08
+
 ### Added
 
 - **Profile choice on Android.** chrome://shard on a phone lists the profiles of your other
