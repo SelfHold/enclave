@@ -522,4 +522,14 @@ bool LocalWins(const StoredCredential& local,
   return local_ms > remote_ms;
 }
 
+bool IsOlderPasswordCopy(const StoredCredential& written,
+                         const std::u16string& current_password,
+                         int64_t current_password_ms) {
+  if (written.blocked_by_user || written.password_value == current_password) {
+    return false;
+  }
+  // Strictly older: an equal date cannot tell a copy from a change.
+  return ToMs(written.date_password_modified) < current_password_ms;
+}
+
 }  // namespace enclave::password_sync

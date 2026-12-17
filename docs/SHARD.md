@@ -186,6 +186,13 @@ records. Pairing asks for the `passwords` scope next to the records.
   `enclave.*` keys.
 - `TouchLogin` on every fill: Shard keeps the use counters per device.
 - A conflict copy (`<id>~<op id>`) is an ordinary second login: the user sees both.
+- Older copies (2026-12-13): the password manager keeps the logins a page read when it loaded
+  and, after a filled form is sent, writes that copy back with new use counters. A local
+  password with an older `date_password_modified` than the one last synced
+  (`IsOlderPasswordCopy`) is such a copy, never a change: Shard's version stays (desktop:
+  applied again to the login DB; Android: the write becomes `TouchLogin`). A password set in
+  the browser always gets a new date. Retries after `ABORTED` use the same merge rule
+  (`LocalWins`) instead of re-applying the local change.
 
 ### Passwords on Android (decided 2026-11-26)
 

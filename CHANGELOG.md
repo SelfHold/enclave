@@ -9,6 +9,16 @@ release and goes up by one with each of our own changes on the same Chromium.
 
 ## [Unreleased]
 
+## [158.0.8127.88-5] - 2026-12-13
+
+### Fixed
+
+- **A password changed in Shard came back with its old value.** After a password change in
+  Shard, signing in on a page loaded before the change made the browser write its old copy
+  back, and Enclave sent that copy to Shard as a new password. Now an older copy keeps Shard's
+  password and only counts the use. When the password changes on both sides at once, the
+  later change wins, also on a retry after a conflict. Desktop and Android.
+
 ## [158.0.8127.88-4] - 2026-12-08
 
 ### Added

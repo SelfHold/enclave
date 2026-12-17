@@ -54,6 +54,9 @@ class FakeLoginStore {
     Journal(id, "", /*deleted=*/true);
   }
 
+  // Another app wrote `login` (same id) as it is.
+  void Replace(pb::Login login) { Store(std::move(login), false); }
+
   void ChangeElsewhere(const std::string& id, const std::string& password) {
     pb::Login login = logins_.at(id);
     login.set_password(password);
@@ -357,6 +360,48 @@ TEST_F(ShardPasswordBackendTest, UpdateRetriesAfterConflict) {
   EXPECT_EQ((*result)->front().type(), PasswordStoreChange::UPDATE);
   EXPECT_EQ(store_.calls["PutLogin"], 2);
   EXPECT_EQ(store_.Find("L1")->password(), "new");
+}
+
+// The password changed in Shard; a page loaded before that fills and sends
+// its form, and the password manager writes its old copy back with new use
+// counters. Shard's password must stay.
+TEST_F(ShardPasswordBackendTest, OlderCopyKeepsShardPassword) {
+  std::string id = store_.Add(Login("a.example", "u", "old", "slotA"));
+  Start("slotA");
+  std::vector<StoredCredential> all = All();
+  ASSERT_EQ(all.size(), 1u);
+  StoredCredential stale = std::move(all[0]);
+
+  pb::Login changed = *store_.Find(id);
+  changed.set_password("new");
+  changed.set_password_modified_ms(
+      ps::ToMs(stale.date_password_modified) + 60'000);
+  store_.Replace(std::move(changed));
+  backend_->OnRemoteLoginsChanged();
+  task_environment_.RunUntilIdle();
+
+  stale.times_used_in_html_form += 1;
+  stale.date_last_used = base::Time::Now();
+  ChangesOrError result = Update(std::move(stale));
+  ASSERT_TRUE(result.has_value() && result->has_value());
+  EXPECT_EQ(store_.calls["PutLogin"], 0);
+  EXPECT_EQ(store_.calls["TouchLogin"], 1);
+  EXPECT_EQ(store_.Find(id)->password(), "new");
+  all = All();
+  ASSERT_EQ(all.size(), 1u);
+  EXPECT_TRUE(all[0].password_value == std::u16string(u"new"));
+}
+
+// A password changed here after Shard's still goes to Shard.
+TEST_F(ShardPasswordBackendTest, NewerPasswordIsWritten) {
+  std::string id = store_.Add(Login("a.example", "u", "old", "slotA"));
+  Start("slotA");
+  StoredCredential cred = Cred("a.example", "u", "mine");
+  cred.date_password_modified = base::Time::Now() + base::Minutes(1);
+  ChangesOrError result = Update(std::move(cred));
+  ASSERT_TRUE(result.has_value() && result->has_value());
+  EXPECT_EQ(store_.calls["PutLogin"], 1);
+  EXPECT_EQ(store_.Find(id)->password(), "mine");
 }
 
 TEST_F(ShardPasswordBackendTest, UpdateOfUnknownLoginChangesNothing) {

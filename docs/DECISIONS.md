@@ -130,3 +130,14 @@
   it: the owner switches the one phone profile between desktop profiles, and a merge would
   copy each profile's bookmarks and history into the next one. Nothing is lost: the old
   profile stays in the vault. The first pick still merges, so data made before sync is kept.
+
+## Passwords: an older copy from the browser is not a change (2026-12-13)
+
+- The password manager reads a site's logins when the page loads (`FormFetcherImpl` does not
+  follow the store) and, after a filled form is sent, writes that copy back through
+  `FormSaverImpl::Update` with the old `date_password_modified`. Shard stamps every new
+  password with its own time, so the old password, once written, won on every device.
+- The owner wants Shard and the browser to be equal peers: an edit in Shard must reach the
+  browser and stay there. So a local password with an older date than the one last synced is
+  taken as a stale copy: Shard's login is applied again and only the use counters go to Shard.
+  An equal date is not enough to tell, and counts as a change.

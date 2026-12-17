@@ -26,6 +26,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
@@ -101,6 +102,17 @@ int64_t MsFromValue(const std::string* text) {
     base::StringToInt64(*text, &ms);
   }
   return ms;
+}
+
+// The login DB drops the password issues when an update changes the password
+// (LoginDatabase::UpdateLogin); the copy whose echo is expected does too, or
+// the echo would look like a local change. Shard keeps the extra of an entry
+// edited in its UI, so `cred` may carry issues of the old password.
+void DropIssuesIfPasswordChanges(const StoredCredential& old,
+                                 StoredCredential& cred) {
+  if (old.password_value != cred.password_value) {
+    cred.password_issues.clear();
+  }
 }
 
 // Calls that cannot work until the user acts in Shard.
@@ -1151,7 +1163,20 @@ void EnclavePasswordMirror::Impl::Reconcile() {
         ApplyRemote(id, *remote, nullptr);
       }
     } else if (local_changed) {
-      if (!rejected_.contains(ps::KeyOf(*local))) {
+      if (remote && !remote->blocked() &&
+          ps::IsOlderPasswordCopy(*local, base::UTF8ToUTF16(remote->password()),
+                                  entry.password_ms)) {
+        // The password manager wrote back a copy from before Shard's
+        // password arrived (a form filled on a page loaded earlier): Shard's
+        // version stays, the use counters still count.
+        const bool used = ps::UseCountersAdvanced(*local, entry.used_ms,
+                                                  entry.times_used);
+        ApplyRemote(id, *remote, local);
+        auto applied = entries_.find(id);
+        if (used && applied != entries_.end() && !applied->second.shadow) {
+          QueueTouch(id, *local);
+        }
+      } else if (!rejected_.contains(ps::KeyOf(*local))) {
         QueuePut(id, entry.revision, *local, remote);
       }
     } else if (ps::UseCountersAdvanced(*local, entry.used_ms,
@@ -1214,6 +1239,7 @@ void EnclavePasswordMirror::Impl::HandleNewRemote(const pb::Login& remote) {
     QueuePut(remote.id(), remote.revision(), local, &remote);
     return;
   }
+  DropIssuesIfPasswordChanges(local, cred);
   UpdateLocal(cred);
   SetEntry(remote.id(), remote.revision(), cred);
 }
@@ -1240,6 +1266,7 @@ void EnclavePasswordMirror::Impl::ApplyRemote(const std::string& id,
     return;
   }
   if (local && ps::KeyOf(*local) == key) {
+    DropIssuesIfPasswordChanges(*local, cred);
     UpdateLocal(cred);
   } else {
     if (local) {
@@ -1250,6 +1277,7 @@ void EnclavePasswordMirror::Impl::ApplyRemote(const std::string& id,
       // An unsynced local copy with that key: Shard's version wins.
       cycle.claimed.insert(other->second);
       ps::KeepLocalOnlyFields(cycle.locals[other->second], cred);
+      DropIssuesIfPasswordChanges(cycle.locals[other->second], cred);
       UpdateLocal(cred);
     } else {
       AddLocal(cred);
@@ -1511,8 +1539,21 @@ void EnclavePasswordMirror::Impl::OnRefetched(Status status,
     ProcessNextOp();
     return;
   }
-  // The user's change is the latest: re-apply it on the new revision
-  // (§ 12.3).
+  // Changed there meanwhile. The same rule as in Reconcile: the later
+  // change wins (a deletion here never beats a change there). If Shard's
+  // does, the write is dropped; the entry stays pending, so the next cycle
+  // sees both sides changed and takes Shard's version.
+  auto entry = entries_.find(op.id);
+  const int64_t change_ms =
+      entry != entries_.end() ? entry->second.change_ms : 0;
+  if (op.kind == Op::Kind::kDelete ||
+      !ps::LocalWins(op.cred, change_ms, *found)) {
+    cycle_->ops.pop_front();
+    cycle_wanted_ = true;
+    ProcessNextOp();
+    return;
+  }
+  // The change here is the latest: re-apply it on the new revision (§ 12.3).
   op.base = found->revision();
   op.remote = *found;
   ProcessNextOp();

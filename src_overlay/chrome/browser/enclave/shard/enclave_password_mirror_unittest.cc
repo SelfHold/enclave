@@ -203,6 +203,21 @@ TEST(EnclavePasswordConversionTest, NewerWins) {
   EXPECT_FALSE(LocalWins(local, 1'700'000'300'000, remote));
 }
 
+TEST(EnclavePasswordConversionTest, OlderPasswordCopy) {
+  // `MakeCredential` changed its password at 1'700'000'100'000.
+  StoredCredential copy = MakeCredential();
+  // Shard got a newer password later: the browser's copy is older.
+  EXPECT_TRUE(IsOlderPasswordCopy(copy, u"newer", 1'700'000'200'000));
+  // Same password: nothing to keep.
+  EXPECT_FALSE(IsOlderPasswordCopy(copy, u"s3cret", 1'700'000'200'000));
+  // A password changed here after Shard's: a real change.
+  EXPECT_FALSE(IsOlderPasswordCopy(copy, u"newer", 1'700'000'050'000));
+  // An equal date cannot tell: not a copy.
+  EXPECT_FALSE(IsOlderPasswordCopy(copy, u"newer", 1'700'000'100'000));
+  copy.blocked_by_user = true;
+  EXPECT_FALSE(IsOlderPasswordCopy(copy, u"newer", 1'700'000'200'000));
+}
+
 TEST(EnclavePasswordConversionTest, OwnershipTaggedOwn) {
   CloudLogin login = LoginFromCredential(MakeCredential(), "slot-a");
   EXPECT_EQ(ProfileTagOf(login), "slot-a");

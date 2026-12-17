@@ -841,6 +841,17 @@ void ShardPasswordBackend::RunNextOp() {
         continue;
       }
       op.id = existing->login.id();
+      if (!existing->cred.blocked_by_user &&
+          ps::IsOlderPasswordCopy(
+              op.cred, existing->cred.password_value.value(),
+              ps::ToMs(existing->cred.date_password_modified))) {
+        // A copy the password manager kept from before Shard's current
+        // password (a form filled on a page loaded earlier), written back
+        // for its use counters: Shard's version stays, as on desktop.
+        StoredCredential current = Clone(existing->cred);
+        ps::KeepLocalOnlyFields(op.cred, current);
+        op.cred = std::move(current);
+      }
       if (ps::SameContent(existing->cred, op.cred)) {
         // Only what Shard does not version moved (use counters, form
         // data): no new revision (§ 12.4).
@@ -894,7 +905,8 @@ void ShardPasswordBackend::OnPutDone(int generation,
   Op& op = ops_.front();
   if ((IsConflict(status) || IsGone(status)) && !op.retried) {
     // Changed or deleted elsewhere since we read it: read it again and
-    // retry once on top of it (the user's change here wins).
+    // retry once on top of it. The change here wins, unless it is an older
+    // copy of the password (RunNextOp).
     op.retried = true;
     pb::GetLoginsRequest request;
     request.add_ids(op.id);

@@ -105,6 +105,17 @@ bool LocalWins(const password_manager::StoredCredential& local,
                int64_t local_change_ms,
                const CloudLogin& remote);
 
+// `written` holds another password than the current one, changed at
+// `current_password_ms`, with an older date_password_modified: a copy the
+// password manager kept from before that password arrived (a page loaded
+// earlier, whose form was filled and sent), written back for its use
+// counters. It is not a password change: every password set here (saved,
+// updated, edited) gets a new date_password_modified. False for a
+// blocklisted `written`.
+bool IsOlderPasswordCopy(const password_manager::StoredCredential& written,
+                         const std::u16string& current_password,
+                         int64_t current_password_ms);
+
 }  // namespace enclave::password_sync
 
 #endif  // CHROME_BROWSER_ENCLAVE_SHARD_ENCLAVE_PASSWORD_CONVERSION_H_
